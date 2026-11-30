@@ -13,6 +13,8 @@ has the detail.
   every page. Run `npm install` after updating.
 - ⚠️ `console` / `errors` now read the current document's log when asked; lines from before a
   navigation are gone. The Runtime domain is on only for that moment.
+- ⚠️ Tabs that agents had open before the update are listed as yours afterwards (their owner was
+  recorded in the page, which the engine no longer looks at). Close them, or `wb take <#>`.
 - `read` reads again, once, when the page is replaced while it is being read.
 
 ## 0.36.1 — 2026-11-16
