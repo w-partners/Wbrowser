@@ -314,7 +314,8 @@ window, and they persist there from then on.
 ./wb click <selector>      click an element
 ./wb type <selector> <text>   type into a field, one keystroke at a time
 ./wb press <key>           Enter, Tab, Escape, ArrowDown…
-./wb eval '<js>'           run JavaScript in the page
+./wb upload <sel> <file>    put files in a file input (photo metadata removed from a copy)
+./wb eval '<js>'           read with JavaScript (clicking or filling from it is refused)
 ./wb console [regex]       console logs + uncaught exceptions
 ./wb network               failed requests (4xx/5xx, CORS, timeouts)
 ./wb shot [file.png]       screenshot
@@ -377,7 +378,7 @@ Then just talk to your assistant:
 > *"What's in my cart on that shopping site?"*
 
 **Tools:** `browser_open` `browser_read` `browser_click` `browser_type` `browser_press`
-`browser_eval` `browser_console` `browser_screenshot` `browser_tabs` `browser_status`
+`browser_upload` `browser_eval` `browser_console` `browser_screenshot` `browser_tabs` `browser_status`
 
 > 🔴 **The remote server refuses to start without a token.** This isn't optional —
 > it drives a browser holding all your logins. Anyone who reaches that port becomes you.
@@ -401,7 +402,7 @@ skill/prompt around Wbrowser, put them in it:
    events they would from a person and no native-setter trick is needed. This used to
    be the other way round — `type` set the value in one shot, which framework forms
    swallowed — and the workaround was `eval` with a native setter. That is no longer
-   necessary. Every keystroke is human-paced; there is no one-shot mode.
+   necessary, and since 0.38.0 it is refused. Every keystroke is human-paced; there is no one-shot mode.
 5. **Check what you're attached to.** `browser_status` tells you whether the window
    actually holds logins. An empty profile answers every command successfully while
    doing nothing useful.
@@ -446,7 +447,7 @@ You opt in per job, not globally.
 ### Pacing
 
 Jobs never start on the dot and never run at the same time: each starts 0–10 minutes after
-its minute (`"jitterMinutes"`, 0 turns it off), the daemon runs them one after another, and a
+its minute (`"jitterMinutes"`, 0 turns it off for jobs that only read), the daemon runs them one after another, and a
 job stays 30–60s on each page after a `goto` (`"dwellSeconds"`). `"dailyMax": 3` caps runs a
 day (extra ones are skipped and logged). `"verifyUrl"` (and optional `"verifyText"`) is
 fetched **without a login** after the run, so a job counts as done only if the result is
@@ -683,6 +684,9 @@ This tool drives a browser that holds **all your logins**. Treat it accordingly.
 | `WBROWSER_PORT` | `7981` | Control engine port |
 | `WBROWSER_PROXY` | — | Send all traffic through this proxy: `http://host:port` or `socks5://host:port` (a residential gateway, a phone tether, a box on your home line). No username/password — Chrome cannot use them; allowlist your IP or run a local forwarder. Read at Chrome start only. |
 | `WBROWSER_LANG` | — | Pin the language for every run of this profile, e.g. `ko-KR` — sets Chrome's UI language and `Accept-Language`. Unset: Chrome follows the system. |
+| `WBROWSER_TZ` | — | Pin the timezone for every run, e.g. `Asia/Seoul` (Linux/macOS Chrome). Windows Chrome uses the system's; there the engine checks that it matches and says so. |
+| `WBROWSER_STRICT_FINGERPRINT` | — | `1`: no click, typing or upload while timezone, language, platform or graphics differ from this browser's earlier runs, or WebGL is drawn in software. Unset: a warning in `wb status`. |
+| `WBROWSER_DAILY_SUBMITS` | `100` | Submissions per site per day from this browser. Cannot be turned off. |
 | `WIN_AGENT` | derived | Name shown in `wb tabs` |
 | `WIN_TAB` | `main` | Which of that agent's tabs to drive |
 | `WBROWSER_MCP_TOKEN` | — | **Required** for remote MCP |
@@ -713,6 +717,12 @@ This tool drives a browser that holds **all your logins**. Treat it accordingly.
 > after a timeout) it returns the first run's reply instead of clicking twice. Use one key
 > per unit of work. Commands whose reply the engine does not keep (`login`, `take`, `shot`, …)
 > refuse `--idem` instead of ignoring it.
+>
+> 🔵 **Paced, always.** Input steps on a page are 0.8–2.5s apart; something sent from a page (a post,
+> a message, a payment) goes out no sooner than 30–45s after the page loaded; the same content is not sent
+> from the same page twice within 10 minutes unless you pass a new `--idem` key. There is no switch to turn this off.
+> `eval` reads only: code that clicks, fills or submits is refused. That check reads the code's text, so it stops
+> the ordinary shortcut, not code written to hide itself.
 
 ---
 

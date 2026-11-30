@@ -84,6 +84,20 @@ function chooseCandidates(pages, match, ownedIds = []) {
 // Open a raw CDP session to one page target and run a few commands on it. Uses Node's
 // built-in WebSocket (Node 18+). Every send has its own timeout so a truly dead target
 // still fails fast instead of hanging.
+// Runs in the page: selector → {el} or {why}. Understands text=X and :has-text("X"), else CSS.
+const FIND = String(function find(sel) {
+  function byText(t) {
+    t = (t || '').trim(); if (!t) return null;
+    var els = document.querySelectorAll('button,a,[role=button],input[type=submit],[role=link],div,span');
+    for (var i = 0; i < els.length; i += 1) { var s = (els[i].innerText || els[i].value || '').trim(); if (s === t || s.indexOf(t) >= 0) return els[i]; }
+    return null;
+  }
+  var m; var e;
+  if ((m = sel.match(/^text=(.+)$/))) { e = byText(m[1].replace(/^["']|["']$/g, '')); return e ? { el: e } : { why: 'no element with text ' + m[1] }; }
+  if ((m = sel.match(/:has-text\((["'])(.+?)\1\)/))) { e = byText(m[2]); return e ? { el: e } : { why: 'no element has-text ' + m[2] }; }
+  try { e = document.querySelector(sel); return e ? { el: e } : { why: 'no element matches ' + sel }; } catch (err) { return { why: 'selector not supported in the raw-CDP fallback: ' + sel + ' (restart Chrome for the full engine)' }; }
+});
+
 class RawCDP {
   constructor(cdpBase) {
     this.cdpBase = cdpBase;       // e.g. http://127.0.0.1:9222
@@ -230,11 +244,24 @@ class RawCDP {
   }
 
   async press(key) {
-    // A minimal key press: keyDown + keyUp. Enough for Enter/Tab and single characters.
+    // Keys with a job of their own need their code (and Enter/Space their character) — without
+    // it Chrome delivers a key event that submits and types nothing.
+    const CODES = { enter: ['Enter', 13, '\r'], tab: ['Tab', 9], escape: ['Escape', 27], backspace: ['Backspace', 8], delete: ['Delete', 46], space: [' ', 32, ' '], ' ': [' ', 32, ' '],
+      arrowleft: ['ArrowLeft', 37], arrowup: ['ArrowUp', 38], arrowright: ['ArrowRight', 39], arrowdown: ['ArrowDown', 40], home: ['Home', 36], end: ['End', 35], pageup: ['PageUp', 33], pagedown: ['PageDown', 34] };
+    const MODS = { alt: 1, control: 2, ctrl: 2, meta: 4, shift: 8 };
+    const parts = key.length > 1 ? key.split('+') : [key];
+    const last = parts.pop();
+    let modifiers = 0;
+    for (const m of parts) {
+      if (!(m.toLowerCase() in MODS)) throw new Error(`rawcdp press: unknown modifier "${m}" in ${key}`);
+      modifiers |= MODS[m.toLowerCase()];
+    }
+    const [name, code, ch] = CODES[last.toLowerCase()] || [last, /^[a-z0-9]$/i.test(last) ? last.toUpperCase().charCodeAt(0) : 0, last.length === 1 ? last : undefined];
+    const text = modifiers & 7 ? undefined : ch;
     await human.sleep(human.keyDelay());
-    await this.send('Input.dispatchKeyEvent', { type: 'keyDown', key });
+    await this.send('Input.dispatchKeyEvent', { type: text ? 'keyDown' : 'rawKeyDown', key: name, windowsVirtualKeyCode: code, modifiers, ...(text ? { text } : {}), ...((modifiers & 6) && last.toLowerCase() === 'a' ? { commands: ['selectAll'] } : {}) });
     await human.sleep(human.holdDelay());
-    await this.send('Input.dispatchKeyEvent', { type: 'keyUp', key });
+    await this.send('Input.dispatchKeyEvent', { type: 'keyUp', key: name, windowsVirtualKeyCode: code, modifiers });
   }
 
   // Best-effort click. 🔴 The selector may be playwright syntax (text=, :has-text()) that
@@ -249,18 +276,8 @@ class RawCDP {
     // `role=button[name="X"]`-ish forms by text search, and otherwise falls back to
     // querySelector. It returns a labelled result so the engine can explain a miss.
     const resolver = `(function(sel){
-      function box(e){ if(!e) return null; var r=e.getBoundingClientRect(); return {x:r.left+r.width/2, y:r.top+r.height/2, w:r.width, h:r.height}; }
-      function byText(t){
-        t=(t||'').trim(); if(!t) return null;
-        var els=document.querySelectorAll('button,a,[role=button],input[type=submit],[role=link],div,span');
-        for(var i=0;i<els.length;i++){ var s=(els[i].innerText||els[i].value||'').trim(); if(s===t||s.indexOf(t)>=0) return els[i]; }
-        return null;
-      }
-      var m;
-      if((m=sel.match(/^text=(.+)$/))) { var e=byText(m[1].replace(/^["']|["']$/g,'')); return e?{ok:1,box:box(e)}:{ok:0,why:'no element with text '+m[1]}; }
-      if((m=sel.match(/:has-text\\((["'])(.+?)\\1\\)/))) { var e2=byText(m[2]); return e2?{ok:1,box:box(e2)}:{ok:0,why:'no element has-text '+m[2]}; }
-      try { var e3=document.querySelector(sel); return e3?{ok:1,box:box(e3)}:{ok:0,why:'no element matches '+sel}; }
-      catch(err){ return {ok:0,why:'selector not supported in the raw-CDP fallback: '+sel+' (restart Chrome for the full engine)'}; }
+      var f=(${FIND})(sel); if(!f.el) return {ok:0,why:f.why};
+      var r=f.el.getBoundingClientRect(); return {ok:1,box:{x:r.left+r.width/2, y:r.top+r.height/2, w:r.width, h:r.height}};
     })(${JSON.stringify(selector)})`;
     let res = await this.evaluate(resolver);
     if (!res || !res.ok) throw new Error(`rawcdp click: ${(res && res.why) || 'could not resolve ' + selector}`);
@@ -354,11 +371,68 @@ class RawCDP {
   //    Input.insertText delivers text without key events — faithful for plain fields. It goes
   //    one character at a time at human spacing (human.js) — always. (A site that re-renders per keystroke is the rare case
   //    playwright handled better; raw CDP trades that for working at all on Chrome 152.)
-  async type(text) {
+  async type(selector, text, onInput = () => {}) {
     const str = String(text == null ? '' : text);
-    // 🔵 One character at a time with uneven gaps (human.js) — a whole string landing in one
-    //    event is an instant bot tell.
-    for (const ch of str) { await this.send('Input.insertText', { text: ch }); await human.sleep(human.keyDelay(str.length) + human.pauseAfter(ch, str.length)); }
+    const sel = selector ? JSON.stringify(selector) : null;
+    const EL = sel ? `((${FIND})(${sel}).el)` : 'document.activeElement';
+    const st = () => this.evaluate(`(function(){var n=${EL}; if(!n) return null; var r=n.getBoundingClientRect();
+      return {y:r.top+r.height/2, h:innerHeight, w:innerWidth, v:('value' in n)?n.value:(n.innerText||''), rich:!('value' in n),
+        field:('value' in n)||n.isContentEditable, max:n.maxLength>0?n.maxLength:0,
+        typo:!('value' in n)||n.tagName==='TEXTAREA'||['text','search',''].indexOf((n.getAttribute('type')||'').toLowerCase())>=0};})()`);
+    let s = await st();
+    if (!s || !s.field) throw Object.assign(new Error(`rawcdp type: ${sel ? `no field matches ${selector}` : 'nothing that takes text has focus'}`), { status: 422 });
+    // Off screen → the wheel first, as a hand would; then focus.
+    for (let i = 0; i < 30 && (s.y < 0 || s.y > s.h); i += 1) {
+      const want = s.y - s.h * human.rand(0.35, 0.6);
+      await this.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: s.w / 2, y: s.h / 2, deltaX: 0, deltaY: Math.sign(want) * Math.min(Math.abs(want), human.rand(220, 420)) });
+      await human.sleep(human.rand(70, 180));
+      const next = await st();
+      if (!next || Math.abs(next.y - s.y) < 1) break;
+      s = next;
+    }
+    if (sel) await this.evaluate(`${EL}.focus()`);
+    onInput();
+    const key = async (k, code, modifiers = 0) => {
+      await this.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: k, windowsVirtualKeyCode: code, modifiers, ...(modifiers && k === 'a' ? { commands: ['selectAll'] } : {}) });
+      await human.sleep(human.holdDelay());
+      await this.send('Input.dispatchKeyEvent', { type: 'keyUp', key: k, windowsVirtualKeyCode: code, modifiers });
+      await human.sleep(human.keyDelay(str.length));
+    };
+    const put = async (ch) => {
+      // A letter, digit or space is a key on every layout; anything else has no one key and goes in as text.
+      if (/^[a-z0-9 ]$/i.test(ch)) {
+        const code = ch.toUpperCase().charCodeAt(0);
+        const mod = /[A-Z]/.test(ch) ? 8 : 0;
+        await this.send('Input.dispatchKeyEvent', { type: 'keyDown', key: ch, text: ch, windowsVirtualKeyCode: code, modifiers: mod });
+        await this.send('Input.dispatchKeyEvent', { type: 'keyUp', key: ch, windowsVirtualKeyCode: code, modifiers: mod });
+      } else await this.send('Input.insertText', { text: ch });
+    };
+    if (s.v) { await key('a', 65, 2); await key('Backspace', 8); }
+    const typoOk = s.typo && !s.max;
+    for (const ch of str) {
+      const slip = typoOk ? human.typoFor(ch, str.length) : null;
+      if (slip) { await put(slip); await human.sleep(human.rand(120, 350)); await key('Backspace', 8); }
+      await put(ch);
+      await human.sleep(human.keyDelay(str.length) + human.pauseAfter(ch, str.length));
+    }
+    // 🔴 Read it back (same rule as the main lane): what follows must not submit the wrong text.
+    const nfc = (t) => String(t).normalize('NFC').replace(/\r\n/g, '\n');
+    const flat = (t) => nfc(t).replace(/\s+/g, ' ').trim();
+    const got = await st();
+    const want = s.max ? [...str].slice(0, s.max).join('') : str;
+    const same = got && (s.rich ? (want ? flat(got.v).includes(flat(want)) : !flat(got.v)) : nfc(got.v) === nfc(want));
+    // Old text that would not clear. (A placeholder drawn as text goes away by itself.)
+    const left = s.rich && flat(s.v) && !flat(want).includes(flat(s.v)) && got && flat(got.v).includes(flat(s.v));
+    if (!same || left) {
+      throw Object.assign(new Error(`type: ${got ? 'the field does not hold what was typed' : 'the field could not be read back'}. Nothing after it in this command ran.`), { status: 422 });
+    }
+    return s.max && [...str].length > s.max ? `the field keeps at most ${s.max} characters — the rest was not taken` : null;
+  }
+
+  // Run pace.probe on what `selector` finds, or on the focused field when it is null.
+  async probe(selector, fn) {
+    if (selector == null) return this.evaluate(`(${fn})(null)`);
+    return this.evaluate(`(function(){var f=(${FIND})(${JSON.stringify(selector)}); return f.el ? (${fn})(f.el) : null;})()`);
   }
 
   close() {

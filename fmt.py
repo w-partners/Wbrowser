@@ -30,6 +30,13 @@ def main():
         print("❌ " + str(d["error"]))
         return 1
 
+    up = d.get("upload") or {}
+    for f in up.get("files") or []:
+        # An image the engine cleaned, or a file that went in with whatever is in it.
+        print("📎 %s (%s, %d bytes)%s" % (f.get("name"), f.get("kind"), f.get("bytes") or 0,
+              "  metadata removed" if f.get("cleaned") else "  🟡 put in as it is — metadata not removed"))
+    if up.get("stopped"):
+        print("🔴 upload: " + up["stopped"])
     if d.get("done"):
         # Which account's window, and whose tab. Both are needed to know what you were
         # looking at: tabs are keyed by (agent, tab), so two callers on the default

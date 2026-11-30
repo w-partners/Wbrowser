@@ -160,6 +160,15 @@ def build(argv):
         need(rest, 1, "press <key>            e.g. Enter, Tab, Control+A")
         no_unknown_flags(rest[1:], "press")   # key is rest[0]
         return {"press": rest[0], "wait": 1800, "read": True}
+    if op == "upload":
+        # The engine runs elsewhere than the caller's folder — hand it absolute paths.
+        no_unknown_flags(rest, "upload")
+        need(rest, 2, "upload <selector> <file> [file ...]     e.g. upload 'input[type=file]' photo.jpg")
+        for f in rest[1:]:
+            if not os.path.isfile(f):
+                raise SystemExit("upload: no such file: %s" % f)
+        return {"upload": {"selector": rest[0], "files": [os.path.abspath(f) for f in rest[1:]]},
+                "wait": 1500, "read": True}
     if op == "shot":
         no_unknown_flags(rest, "shot")
         return {"shot": True}

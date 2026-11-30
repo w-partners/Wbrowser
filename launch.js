@@ -582,6 +582,17 @@ if (require.main !== module) return;
     args.push(`--lang=${LANG}`, `--accept-lang=${LANG},${LANG.split('-')[0]}`);
     console.log(`language    ${LANG}`);
   }
+  // 🔵 WBROWSER_TZ (e.g. Asia/Seoul) pins the timezone, the same way for every run: Chrome on
+  //    Linux/macOS reads it from TZ. 🔴 Windows Chrome does not — it uses the system's, so there
+  //    this is only checked against (fingerprint.js) and said here rather than silently ignored.
+  const TZ = (process.env.WBROWSER_TZ || '').trim();
+  if (TZ) {
+    try { new Intl.DateTimeFormat('en', { timeZone: TZ }); } catch {
+      console.error(`WBROWSER_TZ="${TZ}" is not a timezone name (e.g. Asia/Seoul) — not launching.`);
+      process.exit(1);
+    }
+    console.log(CHROME_IS_WINDOWS ? `timezone    ${TZ} (Windows Chrome uses the system timezone; the engine checks that it matches)` : `timezone    ${TZ}`);
+  }
   if (PROXY) {
     args.push(`--proxy-server=${PROXY}`);
     // 🔴 Without this, WebRTC can still reveal the real IP around the proxy.
@@ -611,7 +622,7 @@ if (require.main !== module) return;
   //    You only see the symptom "no CDP response" and the cause (missing X server etc.)
   //    disappears.
   //    → Collect stderr and show it only when things fail.
-  const child = spawn(CHROME, args, { detached: true, stdio: ['ignore', 'ignore', 'pipe'] });
+  const child = spawn(CHROME, args, { detached: true, stdio: ['ignore', 'ignore', 'pipe'], env: TZ ? { ...process.env, TZ } : process.env });
   let chromeErr = '';
   if (child.stderr) {
     child.stderr.on('data', (d) => { chromeErr += d.toString(); });

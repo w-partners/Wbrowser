@@ -244,7 +244,8 @@ node engine.js       # 3. 启动控制引擎
 ./wb click <选择器>         点击元素
 ./wb type <选择器> <文本>    填写输入框
 ./wb press Enter           按键
-./wb eval '<js>'           在页面中运行 JavaScript
+./wb upload <选择器> <文件>  放入文件输入框（副本会去除照片元数据）
+./wb eval '<js>'           用 JavaScript 读取（点击或填写会被拒绝）
 ./wb console [正则]         控制台日志 + 未捕获异常
 ./wb network               失败的请求（4xx/5xx、CORS、超时）
 ./wb shot [文件.png]        截图
@@ -344,7 +345,7 @@ node cron.js daemon    按计划自动运行
 
 ### 节奏
 
-任务不会整点启动，也不会同时运行：每个任务在预定分钟之后 0–10 分钟内开始（`"jitterMinutes"`，0 关闭），
+任务不会整点启动，也不会同时运行：每个任务在预定分钟之后 0–10 分钟内开始（`"jitterMinutes"`，仅读取的任务可设 0 关闭），
 守护进程依次运行，每次 `goto` 后在页面停留 30–60 秒（`"dwellSeconds"`）。`"dailyMax": 3` 限制每天运行次数
 （超出的会跳过并记录）。运行结束后以**不登录**的方式获取 `"verifyUrl"`（可选 `"verifyText"`），只有外部可见才算完成。
 遇到需要人的页面时任务会停止。
@@ -487,6 +488,9 @@ node cron.js daemon    按计划自动运行
 | `WBROWSER_PORT` | `7981` | 控制引擎端口 |
 | `WBROWSER_PROXY` | — | 所有流量经此代理：`http://host:port` 或 `socks5://host:port`（住宅代理网关、手机热点、家庭线路上的电脑）。不能带用户名/密码——Chrome 无法使用；请把 IP 加入白名单或使用本地转发。仅在 Chrome 启动时读取。 |
 | `WBROWSER_LANG` | — | 每次启动此配置文件都固定同一语言，例如 `ko-KR`：设置 Chrome 界面语言和 `Accept-Language`。不设置则跟随系统。 |
+| `WBROWSER_TZ` | — | 每次启动固定同一时区，例如 `Asia/Seoul`（Linux/macOS Chrome）。Windows Chrome 使用系统时区，引擎会检查是否一致并提示。 |
+| `WBROWSER_STRICT_FINGERPRINT` | — | `1`：时区、语言、平台或显卡与此浏览器之前的运行不同，或 WebGL 由软件渲染时，禁止点击、输入和上传。不设置则只在 `wb status` 中警告。 |
+| `WBROWSER_DAILY_SUBMITS` | `100` | 此浏览器每个网站每天的提交次数。不能关闭。 |
 | `WBROWSER_AGENT` | 自动 | `wb tabs` 中显示的名称 |
 | `WBROWSER_MCP_TOKEN` | — | 远程 MCP **必需** |
 | `WBROWSER_NOTES` | — | 工作日志目录（可选） |
@@ -505,6 +509,10 @@ node cron.js daemon    按计划自动运行
 >
 > 🔵 **只执行一次。** `wb --idem <键> click …` 每个键最多执行一次：再次发送（例如超时后重试）会返回第一次的结果，不会再点一次。
 > 引擎不保存回复的命令（`login`、`take`、`shot` 等）会拒绝 `--idem`，而不是忽略它。
+>
+> 🔵 **始终按人的节奏。** 同一页面的操作间隔 0.8–2.5 秒；从页面发送内容（帖子、消息、付款）要在页面加载 30–45 秒之后；
+> 同一页面上相同的内容 10 分钟内不会再次发送，除非给出新的 `--idem` 键。没有关闭开关。
+> `eval` 只用于读取：点击、填写或提交的代码会被拒绝。该检查只看代码文本，拦不住刻意隐藏的代码。
 
 ---
 

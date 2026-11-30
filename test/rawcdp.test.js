@@ -165,12 +165,28 @@ test('createTab can open a background OS window (newWindow) for --window', async
   assert.strictEqual(create.params.newWindow, true);
 });
 
-test('type sends the whole string, not just one key', async () => {
-  // Default (human.js): one character per Input.insertText, so the whole string must still
-  // arrive, in order — not just the first key.
+// A field the fake page holds: what the keys and inserted text add up to.
+function fieldRawCDP({ drop = '' } = {}) {
   const r = stubbedRawCDP();
-  await r.type('hello');
-  const sent = r.calls.filter((c) => c.method === 'Input.insertText').map((c) => c.params.text);
-  assert.strictEqual(sent.join(''), 'hello');
-  assert.strictEqual(sent.length, 5, 'human typing sends one character at a time');
+  let v = 'old';
+  const send = r.send;
+  r.send = async (m, p) => {
+    if (m === 'Input.insertText') v += p.text;
+    if (m === 'Input.dispatchKeyEvent' && p.type === 'keyDown' && p.text && p.text !== drop) v += p.text;
+    if (m === 'Input.dispatchKeyEvent' && p.type === 'rawKeyDown' && p.key === 'Backspace') v = v === 'old' ? '' : v.slice(0, -1);
+    return send(m, p);
+  };
+  r.evaluate = async () => ({ y: 100, h: 800, w: 1200, v, rich: false, field: true, max: 0, typo: false });
+  return r;
+}
+
+test('type replaces what was there, one character at a time, and reads it back', async () => {
+  const r = fieldRawCDP();
+  await r.type('#q', 'Hi 한글');
+  const sent = r.calls.filter((c) => c.method === 'Input.insertText' || (c.params.type === 'keyDown' && c.params.text)).map((c) => c.params.text);
+  assert.deepStrictEqual(sent, ['H', 'i', ' ', '한', '글']);
+});
+
+test('type fails when the field does not hold what was typed', async () => {
+  await assert.rejects(fieldRawCDP({ drop: 'i' }).type('#q', 'Hi'), (e) => e.status === 422);
 });

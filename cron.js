@@ -22,8 +22,8 @@
 //   }
 //
 //   Pacing (0.35.0 — on by default):
-//     "jitterMinutes": 10,      // start 0–10 min after the scheduled minute, never on the dot (0 = off)
-//     "dwellSeconds": [30, 60], // after each goto, stay this long before the next step (0 = off)
+//     "jitterMinutes": 10,      // start 0–10 min after the scheduled minute, never on the dot (0 = off, read-only jobs)
+//     "dwellSeconds": [30, 60], // after each goto, stay this long before the next step (0 = off, read-only jobs)
 //     "dailyMax": 3,            // at most this many runs a day; more are skipped and logged
 //     "verifyUrl": "https://example.com/p/1",  // after the run, fetch this with NO login …
 //     "verifyText": "my title", //   … and require this text in it (optional)
@@ -74,10 +74,23 @@ function countRun(name) {
   fs.mkdirSync(path.dirname(RUNS_FILE), { recursive: true });
   fs.writeFileSync(RUNS_FILE, JSON.stringify(db));
 }
+// 🔴 A job that clicks, types or uploads cannot turn these off: at least 30s on a page and at least
+//    a minute of jitter. A job that only reads may (0 = off).
+const INPUT_KEYS = ['click', 'type', 'press', 'upload', 'googleLogin'];
+const hasInput = (job) => (job.steps || []).some((s) => INPUT_KEYS.some((k) => s[k] != null));
 const dwellRange = (job) => {
   const d = job.dwellSeconds == null ? [30, 60] : job.dwellSeconds;
-  if (!d) return null;
-  return Array.isArray(d) ? d : [d, d];
+  if (!d) return hasInput(job) ? [30, 60] : null;
+  const r = (Array.isArray(d) ? [d[0], d[1] == null ? d[0] : d[1]] : [d, d]).map(Number);
+  if (!r.every(Number.isFinite)) {
+    console.error(`  🟡 ${job.name}: dwellSeconds ${JSON.stringify(d)} is not seconds or [from, to] — using [30, 60]`);
+    return [30, 60];
+  }
+  return hasInput(job) ? [Math.max(30, r[0]), Math.max(30, r[1])] : r;
+};
+const jitterMinutes = (job) => {
+  const j = job.jitterMinutes == null ? 10 : Number(job.jitterMinutes) || 0;
+  return hasInput(job) ? Math.max(1, j) : j;
 };
 
 // 🔴 Judge the result from outside, not from the screen we just drove: fetch with no cookies
@@ -101,7 +114,7 @@ const RISKY = /submit|purchase|checkout|pay(ment)?|delete|remove|withdraw|transf
 
 // ---------------------------------------------------------------- utils
 
-function post(p, body, timeoutMs = 90000) {
+function post(p, body, timeoutMs = 120000) {
   return new Promise((resolve, reject) => {
     const data = Buffer.from(JSON.stringify(body || {}));
     const u = new URL(ENGINE + p);
@@ -247,7 +260,7 @@ async function runSteps(job, { dryRun = false } = {}) {
   let acted = false;
   for (let i = 0; i < job.steps.length; i += 1) {
     const step = job.steps[i];
-    const inputStep = ['click', 'type', 'press', 'eval', 'googleLogin'].some((k) => step[k] != null);
+    const inputStep = ['click', 'type', 'press', 'upload', 'eval', 'googleLogin'].some((k) => step[k] != null);
     const risk = riskyReason(step);
     if (risk && !job.allowIrreversible) {
       // 🔴 Don't skip it silently. Record why we stopped and abort the whole job.
@@ -279,7 +292,7 @@ async function runSteps(job, { dryRun = false } = {}) {
         console.error(`  🔴 step ${i + 1}: needs a person (${c.kind}): ${c.reason} — ${c.url || ''}`);
         console.error('     reconnect: true — the job stopped here. Finish it by hand, then run the job again.');
         // A click or keystroke may already have gone through before the page asked — count it.
-        acted = acted || (r.done || []).some((s) => (/^(click|type|press|google-login) /.test(s) || s === 'eval' || s === 'eval(failed)'));
+        acted = acted || (r.done || []).some((s) => (/^(click|type|press|upload|google-login) /.test(s) || s === 'eval' || s === 'eval(failed)'));
         return { ok: false, why: `needs a person: ${c.reason}`, reconnect: true, acted, stopped: i + 1, results };
       }
       // Drop the base64 screenshot from the result — it would make logs several MB
@@ -372,7 +385,7 @@ async function main() {
       for (const j of jobs) {
         if (!j._cron || !matches(j._cron, now)) continue;
         // 🔵 Not on the dot: a random 0–jitterMinutes delay before it joins the queue.
-        const jit = (j.jitterMinutes == null ? 10 : Number(j.jitterMinutes) || 0) * 60000 * Math.random();
+        const jit = jitterMinutes(j) * 60000 * Math.random();
         console.log(`· ${j.name} due — starts in ${Math.round(jit / 1000)}s (jitter)`);
         setTimeout(() => {
           queue = queue.then(() => runJob(j)).catch((e) => { console.error(`❌ ${j.name}: ${e.message}`); });

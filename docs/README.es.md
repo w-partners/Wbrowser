@@ -262,7 +262,8 @@ la ventana nueva y desde entonces se mantienen.
 ./wb click <selector>      hace clic en un elemento
 ./wb type <selector> <texto>   rellena un campo
 ./wb press Enter           pulsa una tecla
-./wb eval '<js>'           ejecuta JavaScript en la página
+./wb upload <sel> <archivo> pone archivos en un campo de archivo (copia sin metadatos de foto)
+./wb eval '<js>'           lee con JavaScript (hacer clic o rellenar se rechaza)
 ./wb console [regex]       registros de consola + excepciones no capturadas
 ./wb network               peticiones fallidas (4xx/5xx, CORS, timeouts)
 ./wb shot [archivo.png]    captura de pantalla
@@ -366,7 +367,7 @@ La autorización es **por tarea**, no global.
 ### Ritmo
 
 Las tareas nunca empiezan en punto ni a la vez: cada una arranca 0–10 minutos después de su minuto
-(`"jitterMinutes"`, 0 lo desactiva), el demonio las ejecuta una tras otra y tras cada `goto` se queda
+(`"jitterMinutes"`, 0 lo desactiva si el trabajo solo lee), el demonio las ejecuta una tras otra y tras cada `goto` se queda
 30–60 s en la página (`"dwellSeconds"`). `"dailyMax": 3` limita las ejecuciones al día (las de más se
 saltan y se registran). `"verifyUrl"` (y opcionalmente `"verifyText"`) se descarga **sin sesión** al
 terminar: la tarea solo cuenta como hecha si el resultado se ve desde fuera. Un paso que encuentra una
@@ -524,6 +525,9 @@ Esta herramienta controla un navegador que contiene **todas tus sesiones**. Trá
 | `WBROWSER_PORT` | `7981` | Puerto del motor de control |
 | `WBROWSER_PROXY` | — | Envía todo el tráfico por este proxy: `http://host:port` o `socks5://host:port` (pasarela residencial, anclaje de un móvil, un equipo en la línea de casa). Sin usuario/contraseña — Chrome no los usa; autoriza tu IP o usa un reenviador local. Solo se lee al arrancar Chrome. |
 | `WBROWSER_LANG` | — | Fija el idioma en cada arranque de este perfil, p. ej. `ko-KR`: idioma de la interfaz de Chrome y `Accept-Language`. Sin valor: Chrome sigue al sistema. |
+| `WBROWSER_TZ` | — | Fija la zona horaria en cada arranque, p. ej. `Asia/Seoul` (Chrome en Linux/macOS). Chrome en Windows usa la del sistema; el motor comprueba que coincida y lo dice. |
+| `WBROWSER_STRICT_FINGERPRINT` | — | `1`: sin clics, escritura ni subidas mientras la zona horaria, el idioma, la plataforma o los gráficos difieran de arranques anteriores, o WebGL se dibuje por software. Sin valor: solo un aviso en `wb status`. |
+| `WBROWSER_DAILY_SUBMITS` | `100` | Envíos por sitio y día desde este navegador. No se puede desactivar. |
 | `WBROWSER_AGENT` | automático | Nombre mostrado en `wb tabs` |
 | `WBROWSER_MCP_TOKEN` | — | **Obligatorio** para MCP remoto |
 | `WBROWSER_NOTES` | — | Directorio para registros de trabajo (opcional) |
@@ -548,6 +552,11 @@ Esta herramienta controla un navegador que contiene **todas tus sesiones**. Trá
 > 🔵 **Una sola vez.** `wb --idem <clave> click …` se ejecuta como mucho una vez por clave: si se pide
 > de nuevo (p. ej. tras un timeout) devuelve la respuesta de la primera ejecución sin repetir el clic.
 > Los comandos cuya respuesta el motor no guarda (`login`, `take`, `shot`, …) rechazan `--idem` en vez de ignorarlo.
+>
+> 🔵 **Siempre a ritmo humano.** Las acciones en una página van separadas 0,8–2,5 s; lo que se envía desde una página
+> (una publicación, un mensaje, un pago) sale no antes de 30–45 s después de cargarla; el mismo contenido no se envía dos veces
+> desde la misma página en 10 minutos salvo con una clave `--idem` nueva. No hay interruptor para apagarlo.
+> `eval` solo lee: se rechaza el código que hace clic, rellena o envía. Mira el texto del código, así que no detiene el que se oculta a propósito.
 
 ---
 

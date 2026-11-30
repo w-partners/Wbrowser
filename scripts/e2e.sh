@@ -16,6 +16,7 @@ set -u
 
 PORT_CDP=9444
 PORT_ENGINE=7984
+PORT_RAW=7986          # a second engine pinned to the raw-CDP lane
 PROFILE="${WBROWSER_E2E_PROFILE:-$HOME/.wbrowser-e2e}"
 AGENT=e2e
 
@@ -28,7 +29,7 @@ die()  { printf '\n%s\n' "$1" >&2; exit 2; }
 
 # --- act: POST one command, print the raw JSON ------------------------------
 act() {
-  curl -s --max-time 45 -X POST "http://127.0.0.1:$PORT_ENGINE/act" \
+  curl -s --max-time 120 -X POST "http://127.0.0.1:$PORT_ENGINE/act" \
     -H 'Content-Type: application/json' -d "$1" 2>/dev/null
 }
 
@@ -60,6 +61,8 @@ cleanup() {
   local pid
   pid=$(ss -ltnp 2>/dev/null | grep ":$PORT_ENGINE " | grep -oP 'pid=\K[0-9]+' | head -1)
   [ -n "${pid:-}" ] && kill "$pid" 2>/dev/null
+  pid=$(ss -ltnp 2>/dev/null | grep ":$PORT_RAW " | grep -oP 'pid=\K[0-9]+' | head -1)
+  [ -n "${pid:-}" ] && kill "$pid" 2>/dev/null
   printf '\n· Engine stopped. The headless browser on port %s is still up — close it or leave it.\n' "$PORT_CDP"
 }
 trap cleanup EXIT
@@ -73,9 +76,11 @@ WBROWSER_PROFILE_DIR="$PROFILE" WBROWSER_CDP_PORT="$PORT_CDP" WBROWSER_HEADLESS=
     WBROWSER_PROFILE_DIR=$PROFILE WBROWSER_CDP_PORT=$PORT_CDP WBROWSER_HEADLESS=1 node launch.js"
 
 printf '· Starting the engine on port %s\n' "$PORT_ENGINE"
+STATE_D="$(mktemp -d)"
 CRED_FILE="$(mktemp -u --suffix=.enc)"   # throwaway vault for the autologin check
 WBROWSER_CDP_PORT="$PORT_CDP" WBROWSER_PORT="$PORT_ENGINE" WIN_AGENT="$AGENT" \
-  WBROWSER_CRED_FILE="$CRED_FILE" WBROWSER_CRED_AUDIT="$(mktemp -u)" WBROWSER_IDEM_FILE="$(mktemp -u)" WBROWSER_OWNERS_DIR="$(mktemp -d)" \
+  WBROWSER_CRED_FILE="$CRED_FILE" WBROWSER_CRED_AUDIT="$(mktemp -u)" WBROWSER_IDEM_FILE="$(mktemp -u)" WBROWSER_OWNERS_DIR="$STATE_D" \
+  WBROWSER_SUBMITS_DIR="$STATE_D" WBROWSER_FINGERPRINT_DIR="$STATE_D" \
   node engine.js >/dev/null 2>&1 &
 
 for _ in $(seq 1 25); do
@@ -300,6 +305,12 @@ node -e '
             + "<button id=send onclick=\"window.sent=1;document.body.insertAdjacentHTML(`beforeend`,`<p>자동입력 방지 문자를 입력해 주세요</p>`)\">Send</button></body></html>");
       return;
     }
+    if (req.url.startsWith("/compose")) {
+      res.writeHead(200, { "content-type": "text/html" });
+      return res.end("<form id=f><textarea id=t></textarea><button id=p>Post</button></form><input type=file id=up>"
+        + "<script>window.sent=0;window.keys=0;window.trusted=null;f.onsubmit=function(e){e.preventDefault();sent++};"
+        + "t.onkeydown=function(){keys++};up.onchange=function(e){trusted=e.isTrusted}</script>");
+    }
     if (req.url === "/then-go") {
       // The click navigates, and the page it lands on is a captcha.
       res.writeHead(200, {"Content-Type": "text/html; charset=utf-8"});
@@ -471,6 +482,66 @@ V=$(act '{"eval":"document.querySelector(\"#nz\").value","agent":"'"$AGENT"'","t
 check "and then holds exactly the text" "$V" "d.get('result') == 'azb'"
 
 # 🔵 By port, never by name.
+# --- 0.38.0: eval reads only · spacing · sent once · upload · the raw lane types the same --
+E=$(act '{"goto":"'"$ORIGIN"'/compose","eval":"document.querySelector(\"#p\").click()","agent":"'"$AGENT"'","tab":"co"}')
+check "eval that clicks is refused before anything runs" "$E" "'eval only reads' in d.get('error','') and not d.get('done')"
+act '{"goto":"'"$ORIGIN"'/compose","agent":"'"$AGENT"'","tab":"co"}' >/dev/null
+act '{"type":{"selector":"#t","text":"hello there"},"agent":"'"$AGENT"'","tab":"co"}' >/dev/null
+P=$(act '{"press":"Enter","agent":"'"$AGENT"'","tab":"co"}')
+check "Enter in a text box is let through" "$P" "any(s == 'press Enter' for s in d.get('done',[]))"
+check "and one that only made a new line is not recorded as sent" "{\"n\":$(python3 -c "import json;print(len(json.load(open('$STATE_D/submits-$PORT_CDP.json'))))")}" "d['n'] == 0"
+P=$(act '{"click":"#p","agent":"'"$AGENT"'","tab":"co"}')
+V=$(act '{"eval":"[window.sent, performance.now()]","agent":"'"$AGENT"'","tab":"co"}')
+check "a post goes out, and not within 30s of the page opening" "$V" "d['result'][0] == 1 and d['result'][1] > 30000"
+P=$(act '{"click":"#p","agent":"'"$AGENT"'","tab":"co"}')
+check "the same post again is refused" "$P" "'already sent' in d.get('error','')"
+P=$(act '{"click":"#p","idem":"e2e-again-'"$$"'","agent":"'"$AGENT"'","tab":"co"}')
+V=$(act '{"eval":"window.sent","agent":"'"$AGENT"'","tab":"co"}')
+check "a new idem key sends it again on purpose" "$V" "d['result'] == 2"
+python3 -c "
+import sys
+s=lambda m,b: bytes([255,m])+(len(b)+2).to_bytes(2,'big')+b
+open(sys.argv[1],'wb').write(b'\xff\xd8'+s(0xe1,b'Exif\0\0GPS-SECRET')+s(0xdb,bytes(65))+s(0xda,bytes(6))+b'\x01\x02\xff\xd9')" "$STATE_D/내 사진.JPG"
+U=$(act '{"upload":{"selector":"#up","files":["'"$STATE_D"'/내 사진.JPG"]},"agent":"'"$AGENT"'","tab":"co"}')
+check "upload says what it put in, cleaned" "$U" "(d.get('upload') or {}).get('files',[{}])[0].get('cleaned') is True"
+V=$(act '{"eval":"(async () => { const f = document.querySelector(\"#up\").files[0]; return [f.name, (await f.text()).includes(\"GPS\"), window.trusted]; })()","agent":"'"$AGENT"'","tab":"co"}')
+check "the page gets the file, without its metadata, as a person would choose it" "$V" "d['result'] == ['내 사진.jpg', False, True]"
+U=$(act '{"upload":{"selector":"#up","files":["'"$STATE_D"'/내 사진.JPG","'"$STATE_D"'/내 사진.JPG"]},"agent":"'"$AGENT"'","tab":"co"}')
+check "a second file that would replace the first is not put in, and said" "$U" "len(d['upload']['files']) == 1 and 'not put in' in d['upload']['stopped']"
+U=$(act '{"upload":{"selector":"#t","files":["'"$STATE_D"'/내 사진.JPG"]},"agent":"'"$AGENT"'","tab":"co"}')
+check "upload into something that is not a file input is refused" "$U" "'not a file input' in d.get('error','')"
+H=$(curl -s --max-time 5 "http://127.0.0.1:$PORT_ENGINE/health")
+check "health reports what the browser presents" "$H" "(d.get('machine') or {}).get('seen',{}).get('timezone')"
+
+WBROWSER_CDP_PORT="$PORT_CDP" WBROWSER_PORT="$PORT_RAW" WBROWSER_FORCE_RAWCDP=1 WBROWSER_IDEM_FILE="$(mktemp -u)" \
+  WBROWSER_OWNERS_DIR="$(mktemp -d)" WBROWSER_SUBMITS_DIR="$STATE_D" WBROWSER_FINGERPRINT_DIR="$STATE_D" node engine.js >/dev/null 2>&1 &
+for _ in $(seq 1 25); do curl -s --max-time 2 "http://127.0.0.1:$PORT_RAW/health" 2>/dev/null | grep -q '"ok"' && break; sleep 1; done
+raw() { curl -s --max-time 120 -X POST "http://127.0.0.1:$PORT_RAW/act" -H 'Content-Type: application/json' -d "$1" 2>/dev/null; }
+raw '{"goto":"'"$ORIGIN"'/compose?raw","agent":"e2eraw","newtab":true}' >/dev/null
+raw '{"type":{"selector":"#t","text":"old"},"agent":"e2eraw"}' >/dev/null
+T=$(raw '{"type":{"selector":"#t","text":"Hi 한글 7"},"agent":"e2eraw"}')
+V=$(raw '{"eval":"[t.value, window.keys > 0]","agent":"e2eraw"}')
+check "the raw lane finds the field, clears it and types with keys" "$V" "d.get('result') == ['Hi 한글 7', True]"
+T=$(raw '{"click":"#p","agent":"e2eraw"}')
+V=$(raw '{"eval":"[window.sent, performance.now() > 30000]","agent":"e2eraw"}')
+check "and waits before a post like the main lane" "$V" "d.get('result') == [1, True]"
+T=$(raw '{"click":"#p","agent":"e2eraw"}')
+check "and refuses the same post twice" "$T" "'already sent' in d.get('error','')"
+raw '{"goto":"'"$ORIGIN"'/compose?rawkeys","agent":"e2eraw"}' >/dev/null
+raw '{"type":{"selector":"#t","text":"by keys"},"agent":"e2eraw"}' >/dev/null
+raw '{"press":"Enter","agent":"e2eraw"}' >/dev/null
+V=$(raw '{"eval":"t.value","agent":"e2eraw"}')
+check "Enter on the raw lane really is Enter" "$V" "d.get('result') == 'by keys\n'"
+raw '{"press":"Tab","agent":"e2eraw"}' >/dev/null
+T=$(raw '{"press":"Space","agent":"e2eraw"}')
+V=$(raw '{"eval":"[window.sent, performance.now() > 30000]","agent":"e2eraw"}')
+check "Space on a focused Post button is paced like a click" "$V" "d.get('result') == [1, True]"
+T=$(raw '{"press":"Enter","agent":"e2eraw"}')
+check "and Enter on it does not send the same thing again" "$T" "'already sent' in d.get('error','')"
+T=$(raw '{"upload":{"selector":"#up","files":["'"$STATE_D"'/내 사진.JPG"]},"agent":"e2eraw"}')
+V=$(raw '{"eval":"up.files[0].name","agent":"e2eraw"}')
+check "and uploads" "$V" "d.get('result') == '내 사진.jpg'"
+
 slow_pid=$(ss -ltnp 2>/dev/null | grep ":$PORT_SLOW " | grep -oP 'pid=\K[0-9]+' | head -1)
 [ -n "${slow_pid:-}" ] && kill "$slow_pid" 2>/dev/null
 

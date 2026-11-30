@@ -39,7 +39,7 @@ const AGENT = process.env.WBROWSER_AGENT || 'mcp';
 
 // ---------------------------------------------------------------- engine calls
 
-function post(path, body, timeoutMs = 60000) {
+function post(path, body, timeoutMs = 120000) {
   return new Promise((resolve, reject) => {
     const data = Buffer.from(JSON.stringify(body || {}));
     const u = new URL(ENGINE + path);
@@ -118,6 +118,7 @@ const TOOLS = [
       type: 'object',
       properties: {
         selector: { type: 'string', description: 'CSS selector' },
+        idem: { type: 'string', description: 'one key, one run; a new key also sends the same content again on purpose' },
         tab: { type: 'string' }, account: { type: 'string' },
       },
       required: ['selector'],
@@ -147,18 +148,31 @@ const TOOLS = [
       type: 'object',
       properties: {
         key: { type: 'string' },
+        idem: { type: 'string', description: 'one key, one run; a new key also sends the same content again on purpose' },
         tab: { type: 'string' }, account: { type: 'string' },
       },
       required: ['key'],
     },
   },
   {
+    name: 'browser_upload',
+    description: 'Puts files into a file input, one at a time. Photo metadata (place, time, device) is '
+      + 'removed from a copy first; the picture itself is not altered.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        selector: { type: 'string', description: 'CSS selector of the file input, e.g. input[type=file]' },
+        files: { type: 'array', items: { type: 'string' }, description: 'absolute paths' },
+        tab: { type: 'string' }, account: { type: 'string' },
+      },
+      required: ['selector', 'files'],
+    },
+  },
+  {
     name: 'browser_eval',
-    description: 'Runs JavaScript in the page context and returns its value. '
-      + 'Use it for complex form manipulation or DOM queries. '
-      + '🔵 Frameworks like React ignore direct value assignment. Use the native setter '
-      + '(Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set) followed by '
-      + 'input and change events — or fall back to browser_type, which sends real keystrokes.',
+    description: 'Runs JavaScript in the page and returns its value. For READING the page only: '
+      + 'code that clicks, fills a field or submits is refused — use browser_click, browser_type, '
+      + 'browser_press or browser_upload, which move and type like a person.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -218,11 +232,13 @@ async function runTool(name, a) {
     case 'browser_read':
       return textOut(await act({ ...common, read: true }));
     case 'browser_click':
-      return textOut(await act({ ...common, click: a.selector, wait: 1200, read: true }));
+      return textOut(await act({ ...common, click: a.selector, idem: a.idem, wait: 1200, read: true }));
     case 'browser_type':
       return textOut(await act({ ...common, type: { selector: a.selector, text: a.text } }));
     case 'browser_press':
-      return textOut(await act({ ...common, press: a.key, wait: 1500, read: true }));
+      return textOut(await act({ ...common, press: a.key, idem: a.idem, wait: 1500, read: true }));
+    case 'browser_upload':
+      return textOut(await act({ ...common, upload: { selector: a.selector, files: a.files }, wait: 1500, read: true }));
     case 'browser_eval':
       return textOut(await act({ ...common, eval: a.code }));
     case 'browser_console':

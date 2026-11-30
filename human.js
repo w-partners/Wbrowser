@@ -13,7 +13,7 @@ const rand = (a, b) => a + Math.random() * (b - a);
 
 // Per-key delay, 35–140ms — the range a typing person actually shows.
 // 🔴 For long text the spacing tightens so the whole string fits in ~30s: at 100ms a key, 900+
-//    characters outlast the client's 90s request limit, the caller sees a cut-off reply while
+//    characters outlast the client's request limit, the caller sees a cut-off reply while
 //    the engine keeps typing, and the next command races it into the same field. Still uneven.
 const TYPE_BUDGET_MS = 30000;
 const KEY_MEAN = 87.5;                 // × 0.4–1.6 → 35–140ms

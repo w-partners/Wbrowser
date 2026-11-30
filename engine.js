@@ -1180,7 +1180,7 @@ const KNOWN_KEYS = new Set([
   'console', 'errors', 'network', 'tab', 'account', 'agent', 'selector',
   'newtab', 'newwindow', 'fullPage', 'limit', 'filter',
   'noAutologin', 'scope', 'googleLogin', 'video', 'maxFrames',
-  'collect', 'count', 'days', 'out', 'whisper', 'noTranscript', 'idem',
+  'collect', 'count', 'days', 'out', 'whisper', 'noTranscript', 'idem', 'upload',
 ]);
 
 // 🔴 What is actually running here. Reported 2026-08-31: a fix was released, pulled,
@@ -1209,6 +1209,57 @@ const BUILD = (() => {
 // mid-task. Anything it cannot do (a zero-size click target, newtab) fails loudly.
 // eslint-disable-next-line global-require
 const { RawCDP } = require('./rawcdp');
+const evalguard = require('./evalguard');
+const pace = require('./pace');
+const upload = require('./upload');
+const fingerprint = require('./fingerprint');
+
+// What this browser presents, looked at once per engine (fingerprint.js). { seen, warnings } | null.
+let machine = null;
+const STRICT_MACHINE = process.env.WBROWSER_STRICT_FINGERPRINT === '1';
+// `probe` runs fingerprint.probe in the page. Says what it found; in strict mode a warning stops input.
+async function checkMachine(probe, done, inputs) {
+  if (!machine) {
+    try {
+      const seen = await Promise.race([
+        probe(),
+        new Promise((_, rej) => { setTimeout(() => rej(new Error('no answer in 5s')), 5000); }),
+      ]);
+      if (!seen) return;                             // a mobile tab — looked at on the next desktop page
+      machine = fingerprint.check(CDP, seen);
+      for (const w of machine.warnings) done.push(`🟡 ${w}`);
+    } catch (e) {
+      done.push(`fingerprint not checked: ${e.message.split('\n')[0]}`);
+      if (!STRICT_MACHINE || !inputs) return;
+    }
+  }
+  if (STRICT_MACHINE && inputs && (!machine || machine.warnings.length)) {
+    const err = new Error(`no input (WBROWSER_STRICT_FINGERPRINT=1): ${machine ? machine.warnings.join('; ') : 'the fingerprint could not be checked'}`);
+    err.status = 409;
+    throw err;
+  }
+}
+
+const isSpace = (key) => /^(space| )$/i.test(key);
+const pressesSend = (key) => isSpace(key) || (/(^|\+)enter$/i.test(key) && !/shift/i.test(key));
+
+// Press something that may send. `probe(arg)` is pace.probe in the page; `press(onInput)` does it.
+// `plainEnter`: in a text box it may only make a new line, which is found out after the press.
+async function sendPaced(cmd, probe, done, press, plainEnter) {
+  const p = await probe();
+  const s = await pace.beforeSend(CDP, p, { explicit: cmd.idem != null });
+  if (s.waited) done.push(`waited ${Math.round(s.waited / 1000)}s on the page before sending`);
+  let pressed = false;
+  let out;
+  try { out = await press(() => { pressed = true; acted.add(cmd); }); } catch (e) { if (!pressed) s.undo(); throw e; }
+  if (plainEnter && s.kind && p.key) {
+    await human.sleep(600);
+    const q = await probe().catch(() => null);
+    // Same page, same field, the text still there → a new line, not a submission.
+    if (q && q.page === p.page && q.longField && q.body.startsWith(p.body)) s.undo();
+  }
+  return out;
+}
 // 🔴 The raw-CDP lane opens tabs too (createTab), and it had no cap at all: every navigating
 //    command that could not attach to one of the agent's tabs opened another. Under load an
 //    existing tab often cannot be attached to in time, so the lane that runs precisely when
@@ -1292,7 +1343,7 @@ async function actViaRawCDP(cmd, tab) {
       }
       return challenge.check(rawSnap, (n) => done.push(n));
     };
-    const rawInputs = !!(cmd.click || cmd.type || cmd.press);
+    const rawInputs = !!(cmd.click || cmd.type || cmd.press || cmd.upload);
     let rawHalted = (rawInputs || cmd.goto || cmd.eval) ? await rawChallenge() : null;
     const rawHalt = (c) => { result.reconnect = true; result.challenge = c; done.push(challenge.HANDOVER); };
     if (rawHalted && !rawInputs && !cmd.eval) {
@@ -1304,9 +1355,36 @@ async function actViaRawCDP(cmd, tab) {
     if (rawInputs && !rawHalted) await raw.ensureVisible();
     // idem (see `acted`): marked right before the first event — a click whose selector does not
     // resolve has pressed nothing.
-    if (cmd.click && !rawHalted) { const n = await raw.click(cmd.click, () => acted.add(cmd)); done.push(`click ${cmd.click}`); if (n) done.push(n); }
-    if (cmd.type && !rawHalted) { acted.add(cmd); await raw.type(cmd.type.text != null ? cmd.type.text : cmd.type); done.push('type (not checked against the field on this lane)'); }
-    if (cmd.press && !rawHalted) { acted.add(cmd); await raw.press(cmd.press); done.push(`press ${cmd.press}`); }
+    const rawKey = `raw:${raw.target && raw.target.id}`;
+    if ((cmd.goto || rawInputs) && !rawHalted) await checkMachine(() => raw.evaluate(`(${fingerprint.probe})()`), done, rawInputs);
+    if (cmd.click && !rawHalted) {
+      await pace.gap(rawKey);
+      const n = await sendPaced(cmd, () => raw.probe(cmd.click, pace.probe), done, (hit) => raw.click(cmd.click, hit));
+      pace.done(rawKey);
+      done.push(`click ${cmd.click}`); if (n) done.push(n);
+    }
+    if (cmd.upload && !rawHalted) {
+      result.upload = await upload.put({
+        send: (m, q) => raw.send(m, q), cdpBase: CDP, ...cmd.upload, beforeEach: () => pace.gap(rawKey), onInput: () => acted.add(cmd),
+      });
+      done.push(`upload -> ${cmd.upload.selector}`);
+    }
+    if (cmd.type && !rawHalted) {
+      await pace.gap(rawKey);
+      const t = typeof cmd.type === 'object' ? cmd.type : { text: cmd.type };
+      const n = await raw.type(t.selector, t.text, () => acted.add(cmd));
+      pace.done(rawKey);
+      if (n) done.push(n);
+      done.push(t.selector ? `type -> ${t.selector}` : 'type');
+    }
+    if (cmd.press && !rawHalted) {
+      await pace.gap(rawKey);
+      const hit = async (on) => { on(); await raw.press(cmd.press); };
+      if (pressesSend(cmd.press)) await sendPaced(cmd, async () => pace.onKey(await raw.probe(null, pace.probe), isSpace(cmd.press)), done, hit, /^enter$/i.test(cmd.press));
+      else await hit(() => acted.add(cmd));
+      pace.done(rawKey);
+      done.push(`press ${cmd.press}`);
+    }
     if (rawInputs && !rawHalted) { rawHalted = await rawChallenge(true); if (rawHalted) rawHalt(rawHalted); }
     // eval can click and submit as well as any input step, so it stops with them.
     if (cmd.eval && rawHalted) done.push('eval not run — the page needs a person');
@@ -1411,7 +1489,7 @@ async function actViaRawCDP(cmd, tab) {
       const OPTIONS = new Set(['tab', 'account', 'agent', 'selector', 'wait', 'limit', 'filter',
         'fullPage', 'noAutologin', 'scope', 'count', 'days', 'out', 'maxFrames', 'idem']);
       const HANDLED = new Set(['goto', 'newtab', 'newwindow', 'click', 'type', 'press', 'eval',
-        'read', 'shot', 'collect']);
+        'read', 'shot', 'collect', 'upload']);
       const unhandled = Object.keys(cmd || {})
         .filter((k) => cmd[k] !== undefined && cmd[k] !== false)
         .filter((k) => !OPTIONS.has(k) && !HANDLED.has(k));
@@ -1583,6 +1661,12 @@ async function act(cmd) {
       `unknown ${unknown.length > 1 ? 'keys' : 'key'}: ${unknown.map((k) => `"${k}"`).join(', ')}. `
       + 'Verbs go in as keys, not as a value — {"read":true}, not {"action":"read"}. '
       + `Known keys: ${[...KNOWN_KEYS].join(', ')}.`);
+    err.status = 400;
+    throw err;
+  }
+  if (cmd.eval) evalguard.refuse(cmd.eval);         // before anything in the command runs, on either lane
+  if (cmd.upload && (typeof cmd.upload.selector !== 'string' || !Array.isArray(cmd.upload.files))) {
+    const err = new Error('upload: expected {"selector": "input[type=file]", "files": ["/absolute/path"]}');
     err.status = 400;
     throw err;
   }
@@ -1817,7 +1901,7 @@ async function act(cmd) {
     return challenge.check(snapPage, (n) => done.push(n));
   };
   const halt = (c) => { result.reconnect = true; result.challenge = c; done.push(challenge.HANDOVER); };
-  const inputs = !!(cmd.googleLogin || cmd.click || cmd.type || cmd.press);
+  const inputs = !!(cmd.googleLogin || cmd.click || cmd.type || cmd.press || cmd.upload);
   let halted = (inputs || cmd.goto || cmd.eval) ? await checkChallenge() : null;
   // A `go` that only reads has nothing to stop: say what is on the page and carry on. Input
   // on a later command is checked again and stops then.
@@ -1827,7 +1911,10 @@ async function act(cmd) {
     halted = null;
   }
   if (halted) halt(halted);
+  if ((cmd.goto || inputs) && !halted) await checkMachine(() => page.evaluate(fingerprint.probe), done, inputs);
+  const paceKey = `page:${idOf(page)}`;
   if (cmd.googleLogin && !halted) {
+    await pace.gap(paceKey);
     // 🔵 Press the site's "Sign in with Google" button so the agent enters through the Google
     //    session the seeded profile is already signed into (item 3 the master asked for). We try
     //    structural selectors then text labels (googlelogin.js, ordered precise→loose) and click
@@ -2011,7 +2098,9 @@ async function act(cmd) {
     //    a nicety, not a gate — swallow its failure and let click() try.
     // 🔵 0.35.0: humanClick brings it into view with the wheel (bringIntoView) and falls back
     //    to the same short, non-fatal programmatic scroll when the wheel cannot move it.
-    const scrolledNote = await humanClick(page, el, undefined, () => acted.add(cmd));
+    await pace.gap(paceKey);
+    const scrolledNote = await sendPaced(cmd, () => el.evaluate(pace.probe, null, { timeout: 5000 }), done, (hit) => humanClick(page, el, undefined, hit));
+    pace.done(paceKey);
     if (scrolledNote) done.push(scrolledNote);
     let what = cmd.click;
     try {
@@ -2028,6 +2117,16 @@ async function act(cmd) {
     } catch { /* describing it is a nicety; the click already happened */ }
     done.push(`click ${what}`);
   }
+  if (cmd.upload && !halted) {
+    await ensureVisible(page);
+    const session = await page.context().newCDPSession(page);
+    try {
+      result.upload = await upload.put({
+        send: (m, q) => session.send(m, q), cdpBase: CDP, ...cmd.upload, beforeEach: () => pace.gap(paceKey), onInput: () => acted.add(cmd),
+      });
+    } finally { await session.detach().catch(() => {}); }
+    done.push(`upload -> ${cmd.upload.selector}`);
+  }
   if (cmd.type && !halted) {
     // 🔴 Type like a person by default: focus the field, then send real keystrokes.
     //
@@ -2043,7 +2142,9 @@ async function act(cmd) {
     const { selector, text } = cmd.type;
     await requireMatch(page, selector, 'type');
     await ensureVisible(page);
+    await pace.gap(paceKey);
     const note = await humanType(page, page.locator(selector).first(), text, () => acted.add(cmd));
+    pace.done(paceKey);
     if (note) done.push(note);
     // 🔵 Never log what was typed — it may be a password.
     done.push(`type -> ${selector}`);
@@ -2057,9 +2158,16 @@ async function act(cmd) {
     const norm = keys.map((k, i) => (i === keys.length - 1 && k.length === 1 ? k.toUpperCase() : k)).join('+');
     // 🔵 Human timing here too: a beat before, and the key held 40–120ms (human.js).
     await ensureVisible(page);
-    acted.add(cmd);
-    await human.sleep(human.keyDelay());
-    await page.keyboard.press(norm, { delay: human.holdDelay() });
+    await pace.gap(paceKey);
+    const hit = async (on) => {
+      await human.sleep(human.keyDelay());
+      on();
+      await page.keyboard.press(norm, { delay: human.holdDelay() });
+    };
+    if (pressesSend(cmd.press)) {
+      await sendPaced(cmd, async () => pace.onKey(await page.evaluate(pace.probe, null), isSpace(cmd.press)), done, hit, /^enter$/i.test(cmd.press));
+    } else await hit(() => acted.add(cmd));
+    pace.done(paceKey);
     done.push(`press ${norm}`);
   }
   // What the input led to — a submit can land on a captcha or a second-factor page.
@@ -2309,7 +2417,7 @@ const server = http.createServer(async (req, res) => {
         const v = ctx.pages();
         return res.end(JSON.stringify({
           ok: true, browser: true, cdp: CDP, openTabs: v.length,
-          build: BUILD, startedAt: STARTED_AT,
+          build: BUILD, startedAt: STARTED_AT, machine,
         }, null, 2));
       } catch (e) {
         // 🔴 Do not always say "the browser is not running". When Chrome is answering
@@ -2340,7 +2448,7 @@ const server = http.createServer(async (req, res) => {
           chrome: chromeUp,       // 🔵 a separate fact: is Chrome itself there?
           openTabs: chromePages,
           cdp: CDP,
-          build: BUILD, startedAt: STARTED_AT,
+          build: BUILD, startedAt: STARTED_AT, machine,
           hint: stale
             ? 'Do not retry — close Chrome fully and run "wb up". Chrome answers but '
               + 'cannot be attached to, and each further attempt makes it worse.'

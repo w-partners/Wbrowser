@@ -5,6 +5,27 @@ has the detail.
 
 ---
 
+## 0.38.0 — 2026-12-01
+
+- ⚠️ `eval` only reads: code that clicks, sets a field or submits is refused (400) before anything
+  in the command runs. Use `click`, `type`, `press`, `upload`. The check reads the code's text.
+- ⚠️ Pacing that only cron jobs had now holds for every command, on both lanes, with no off switch:
+  0.8–2.5s between input steps on a page; a post, message or payment goes out no sooner than 30–45s
+  after the page loaded; the same content is refused for 10 minutes unless a new `--idem` key is
+  given; at most `WBROWSER_DAILY_SUBMITS` (100) submissions per site per day. Only a hash of the
+  content is kept. Cron jobs that click, type or upload can no longer turn dwell and jitter off.
+- New `wb upload <selector> <file…>` (and `browser_upload`): one file at a time, as a trusted file
+  choice. A copy is uploaded with EXIF/XMP/GPS/comments removed and the picture itself untouched
+  (JPEG, PNG, WebP); HEIC/AVIF/TIFF are refused; other files go in as they are.
+- The raw-CDP lane's `type` now uses the selector, clears the field, sends real keys, and reads the
+  field back (422 when it does not match). It used to type into whatever had focus.
+- `press` on the raw-CDP lane sends real keys (Enter, Tab, arrows, modifiers); before, Enter reached the
+  page without submitting or typing anything. `idem` works on MCP `click` and `press`.
+- `wb status` says when timezone, language, platform or graphics differ from this browser's earlier
+  runs, or WebGL is drawn in software; `WBROWSER_STRICT_FINGERPRINT=1` stops input then.
+  `WBROWSER_TZ` pins the timezone (Linux/macOS Chrome). Nothing is spoofed.
+- The client waits up to 120s for a command (was 90; MCP 60).
+
 ## 0.37.0 — 2026-12-01
 
 - The engine no longer leaves marks a site can read: no title prefix, no window globals, no

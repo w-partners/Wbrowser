@@ -133,7 +133,7 @@ _post() {   # _post '<json>'
   #    string depending on how busy the host was, with nothing to tell them apart.
   #    🔵 Also raise the default: 45s was chosen on an idle machine, and these hosts are not
   #    idle. WIN_TIMEOUT still overrides.
-  local _t="${WIN_TIMEOUT:-90}"
+  local _t="${WIN_TIMEOUT:-120}"
   local _out _rc
   _out=$(curl -s --max-time "$_t" -X POST "$ENGINE/act" \
     -H 'Content-Type: application/json' -d "$1"); _rc=$?
@@ -349,8 +349,8 @@ esac
 #    a replay does not keep the image, so a second call would print nothing.
 if [ -n "${IDEM:-}" ]; then
   case "$cmd" in
-    go|read|click|type|press|console|errors|network|eval|collect|video) ;;
-    *) echo "❌ --idem works with go, read, click, type, press, console, errors, network, eval, collect and video — not with '$cmd'. Not running." >&2; exit 2 ;;
+    go|read|click|type|press|upload|console|errors|network|eval|collect|video) ;;
+    *) echo "❌ --idem works with go, read, click, type, press, upload, console, errors, network, eval, collect and video — not with '$cmd'. Not running." >&2; exit 2 ;;
   esac
 fi
 
@@ -529,6 +529,7 @@ except Exception: d = {}
 b, t = d.get('build'), (d.get('startedAt') or '')[:19].replace('T', ' ')
 extra = ('  ' + b if b else '') + ('  up since ' + t + ' UTC' if t else '')
 print('✅ Engine (' + '$ENGINE' + ')' + extra)
+for w in (d.get('machine') or {}).get('warnings') or []: print('   🟡 ' + w)
 "
     else
       # Same reasoning as in `up`: "not running" and "too slow to answer" want
@@ -565,7 +566,7 @@ if not d.get('browser'):
     _cdp_up || { echo "❌ Chrome is not running"; exit 1; }
     WBROWSER_ENGINE="$ENGINE" python3 "$DIR/whoami.py" "$CDP" --verbose
     ;;
-  go|read|click|type|press|console|errors|network|eval)
+  go|read|click|type|press|upload|console|errors|network|eval)
           _post "$(_json "$cmd" "$@")" | _pretty ;;
   collect)
     # 🔴 Print the path and a 3-post preview, not the posts. A hundred posts echoed into

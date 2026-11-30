@@ -145,11 +145,22 @@ finished it in that tab. Do not try to solve it, do not log in again, do not ret
 loop — that is how accounts get locked. `challenge.kind: "login-expired"` is the same: the
 login form came back after an automatic login.
 
+🔴 **`eval` only reads (0.38.0).** Code that clicks, sets a field or submits is refused with 400 — use
+`click`, `type`, `press`, `upload`. For a `<select>`, click it and `press` ArrowDown/Enter.
+
+🔵 **Paced, always.** 0.8–2.5s between input steps on a page; a post/message/payment goes out no sooner
+than 30–45s after the page loaded (the command waits — do not resend); the same content on the same page
+within 10 minutes is refused with 409: look whether it went through, and only then repeat it with a new
+`--idem` key. 429 means the site's daily limit (`WBROWSER_DAILY_SUBMITS`, 100).
+
+🔵 **`wb upload '<input[type=file]>' photo.jpg`** — one file at a time, photo metadata removed from a copy.
+HEIC/AVIF/TIFF are refused (convert first); video and other files go in as they are.
+
 🔵 **`--idem <key>` for anything that must happen once** (a post, an order, a message):
 `wb --idem post-2026-11-16-1 click '#submit'`. Resent after a timeout, it returns the first
 reply instead of clicking again. A 409 saying the result is unknown means check the site by
 hand; if it did not happen, `POST /idem/forget {"key": …}` and send again. It works with
-go, read, click, type, press, console, errors, network, eval, collect and video; on other
+go, read, click, type, press, upload, console, errors, network, eval, collect and video; on other
 commands (`login`, `take`, `shot`, …) the CLI refuses it rather than ignore it.
 
 ## 🔴 Before anything irreversible
