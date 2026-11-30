@@ -134,7 +134,6 @@ test('attach closes THIS agent’s hung tab and refuses to close a stranger’s'
 
 // A RawCDP whose send() records calls instead of hitting a browser.
 // createTab asks the browser for its endpoint — answer it here, not from a Chrome that happens to run.
-const http = require('node:http');
 const fakeCdp = http.createServer((q, s) => s.end('{"webSocketDebuggerUrl":"ws://127.0.0.1:1/x"}'));
 test.before(() => new Promise((ok) => { fakeCdp.listen(0, '127.0.0.1', ok); }));
 test.after(() => fakeCdp.close());

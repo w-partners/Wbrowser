@@ -17,6 +17,7 @@
 # ---- deny everything -------------------------------------------------------
 /*
 !/.gitignore
+!/.gitattributes
 
 # ---- directories this project ships ----------------------------------------
 !/bin/

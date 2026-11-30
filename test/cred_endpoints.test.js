@@ -50,7 +50,7 @@ test('enroll stores a secret that never leaks to response / audit / file / stdou
     env: { ...process.env, WBROWSER_PORT: String(PORT), WBROWSER_CDP_PORT: '39223',
       WBROWSER_CRED_FILE: credFile, WBROWSER_CRED_AUDIT: auditFile },
   });
-  t.after(() => { try { engine.kill('SIGTERM'); } catch { /* */ } fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); });
+  t.after(async () => { const gone = new Promise((ok) => { engine.once('exit', ok); setTimeout(ok, 5000); }); try { engine.kill('SIGTERM'); } catch { /* */ } await gone; fs.closeSync(out); fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); });
 
   assert.ok(await waitPort(PORT), 'engine did not start');
 

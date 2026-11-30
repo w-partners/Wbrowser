@@ -1,0 +1,4 @@
+# bash scripts and the tests that read source need LF on Windows too
+* text=auto eol=lf
+*.gif binary
+*.png binary
