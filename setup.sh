@@ -236,7 +236,7 @@ if command -v claude >/dev/null 2>&1; then
   # Idempotent: replace any prior registration pointing at this install.
   claude mcp remove wbrowser >/dev/null 2>&1 || true
   if claude mcp add wbrowser -- node "$DEST/mcp-server.js" >/dev/null 2>&1; then
-    ok "MCP server 'wbrowser' registered (local stdio → node $DEST/mcp-server.js)"
+    ok "MCP server 'wbrowser' registered (local stdio -> node $DEST/mcp-server.js)"
     info "agents now see wbrowser in their tool list. Remove with: claude mcp remove wbrowser"
   else
     warn "could not register the MCP server automatically"
@@ -245,7 +245,7 @@ if command -v claude >/dev/null 2>&1; then
 else
   # Not a Claude-CLI environment (another agent runtime, or CLI not installed). Tell them how.
   info "to let an agent discover the browser as a tool, register the MCP server for your agent:"
-  info "  command: node $DEST/mcp-server.js   (local stdio — no token needed)"
+  info "  command: node $DEST/mcp-server.js   (local stdio - no token needed)"
   info "  Claude CLI:  claude mcp add wbrowser -- node $DEST/mcp-server.js"
 fi
 

@@ -103,13 +103,17 @@ jobs:
             test -x "$f" || { echo "::error::$f is not executable — git mode should be 100755"; exit 1; }
           done
 
+      - name: Install dependencies
+        shell: bash
+        run: npm install --no-audit --no-fund --silent
+
       - name: CLI starts without a browser
         run: |
           node cron.js list
           node bin/wbrowser.js --help
 
-      # 🔵 Unit tests. No browser, no network, no npm install — both runners are
-      #    built in (node --test needs Node 18+, unittest ships with Python).
+      # 🔵 Unit tests. No browser, no network — both runners are built in
+      #    (node --test needs Node 18+, unittest ships with Python).
       #    They cover the layer between what a person types and what the engine
       #    runs, plus the path helpers that decide where the profile lives.
       # 🔴 These are not a substitute for the manual four-platform pass. Nothing
@@ -123,7 +127,6 @@ jobs:
       - name: Remote MCP refuses to start without a token
         shell: bash
         run: |
-          npm install --no-audit --no-fund --silent
           if node mcp-server.js --http --port 7999 2>/dev/null; then
             echo "::error::MCP HTTP started without a token"; exit 1
           fi

@@ -5,6 +5,12 @@ has the detail.
 
 ---
 
+## 0.38.1 — 2026-12-01
+
+- `setup.sh` prints only ASCII again (an arrow and a dash came out as `?` on a Korean Windows console).
+- The repository's check stopped at that line on every push since early November, so the unit tests behind
+  it did not run there. It installs the dependencies first now and runs them.
+
 ## 0.38.0 — 2026-12-01
 
 - ⚠️ `eval` only reads: code that clicks, sets a field or submits is refused (400) before anything
