@@ -2,7 +2,14 @@
 // planCopy is pure — we drive it with a fake exists() so it runs with no filesystem or browser.
 const test = require('node:test');
 const assert = require('node:assert');
-const { planCopy, SEED_FILES } = require('../copyprofile.js');
+const path = require('node:path');
+const copy = require('../copyprofile.js');
+// Compared with forward slashes: on Windows the plan is made of backslashes.
+const fwd = (p) => p.split(path.sep).join('/');
+const planCopy = (src, dst, inner, exists) => {
+  const r = copy.planCopy(src, dst, inner, (p) => exists(fwd(p)));
+  return { ...r, plan: r.plan.map((x) => ({ ...x, from: fwd(x.from), to: fwd(x.to) })) };
+};
 
 // a fake filesystem: a Set of paths that "exist"
 const fsOf = (paths) => (p) => paths.has(p);

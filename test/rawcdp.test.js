@@ -133,6 +133,12 @@ test('attach closes THIS agent’s hung tab and refuses to close a stranger’s'
 //    zalman 이 대조로 확정 — 생 CDP 는 311ms 에 붙는다. gap 은 탭 생성과 type 둘뿐이었다.
 
 // A RawCDP whose send() records calls instead of hitting a browser.
+// createTab asks the browser for its endpoint — answer it here, not from a Chrome that happens to run.
+const http = require('node:http');
+const fakeCdp = http.createServer((q, s) => s.end('{"webSocketDebuggerUrl":"ws://127.0.0.1:1/x"}'));
+test.before(() => new Promise((ok) => { fakeCdp.listen(0, '127.0.0.1', ok); }));
+test.after(() => fakeCdp.close());
+
 function stubbedRawCDP(replies = {}) {
   const r = new RawCDP('http://127.0.0.1:9222');
   r.calls = [];
@@ -147,6 +153,7 @@ test('createTab uses Target.createTarget (raw CDP can open its own tab)', async 
   const r = stubbedRawCDP({ 'Target.createTarget': { targetId: 'T1' } });
   // stub attachToTarget → sessionId, and the ws connect so no real socket opens
   r._connect = async () => {};
+  r.cdpBase = `http://127.0.0.1:${fakeCdp.address().port}`;
   const id = await r.createTab('https://example.com');
   const methods = r.calls.map((c) => c.method);
   assert.ok(methods.includes('Target.createTarget'),
@@ -160,6 +167,7 @@ test('createTab uses Target.createTarget (raw CDP can open its own tab)', async 
 test('createTab can open a background OS window (newWindow) for --window', async () => {
   const r = stubbedRawCDP({ 'Target.createTarget': { targetId: 'T2' } });
   r._connect = async () => {};
+  r.cdpBase = `http://127.0.0.1:${fakeCdp.address().port}`;
   await r.createTab('https://example.com', { newWindow: true });
   const create = r.calls.find((c) => c.method === 'Target.createTarget');
   assert.strictEqual(create.params.newWindow, true);

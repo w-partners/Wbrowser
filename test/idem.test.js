@@ -45,7 +45,7 @@ test('a run that acted and then stopped stays unknown until a person forgets it'
 
 test('the record file is owner-only, and a corrupt one is refused rather than read as empty', () => {
   idem.begin('post-m');
-  assert.equal(fs.statSync(idem.FILE).mode & 0o777, 0o600);
+  if (process.platform !== 'win32') assert.equal(fs.statSync(idem.FILE).mode & 0o777, 0o600);   // Windows has no such bits
   const keep = fs.readFileSync(idem.FILE, 'utf8');
   fs.writeFileSync(idem.FILE, '{broken');
   assert.throws(() => idem.begin('post-m'), (e) => e.status === 500);
