@@ -9,7 +9,7 @@
 #     ./wb -b work up      start it — then sign into it once, by hand
 #     ./wb -b work go URL  drive it (or -b 2; name and number both work)
 #     ./wb browsers        list them
-#   Tab titles read [browser-tab]: [1-2] is the second tab of browser 1. No -b = browser 1,
+#   No -b = browser 1,
 #   the Chrome you were already logged into.
 #   ./wb go <url>        open a page
 #   ./wb read            summarize the current screen (title, links, buttons, inputs)

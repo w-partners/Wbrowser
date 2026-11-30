@@ -5,7 +5,7 @@ has the detail.
 
 ---
 
-## Unreleased
+## 0.37.0 — 2026-11-30
 
 - The engine no longer leaves marks a site can read: no title prefix, no window globals, no
   border drawn into the page. Who drives a tab is in `wb tabs` (`~/.wbrowser/owners-<port>.json`).

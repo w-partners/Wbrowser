@@ -374,20 +374,10 @@ página que necesita a una persona detiene la tarea.
 
 ---
 
-## ¿Quién está controlando? (indicador visual)
+## ¿Quién está controlando?
 
-Cuando un agente controla el navegador, lo ves:
-
-- **Un borde translúcido** con una etiqueta: `🤖 mi-agente en control`
-- **El título de la pestaña** lleva prefijo: `[mi-agente] Panel`
-
-El borde se desvanece tras 6 segundos de inactividad, así que "en control" significa
-realmente **ahora mismo**. Los colores derivan del nombre del agente, de modo que varios
-agentes se distinguen de un vistazo.
-
-El prefijo de la pestaña **sobrevive a la navegación** — un `MutationObserver` lo vuelve
-a aplicar cada vez que la página reescribe su propio título (algo que las SPA hacen
-constantemente).
+`wb tabs` muestra qué agente controla cada pestaña. No se escribe nada en la página: ni prefijo en el
+título, ni borde, ni variables que un sitio pueda leer.
 
 ---
 
@@ -534,7 +524,7 @@ Esta herramienta controla un navegador que contiene **todas tus sesiones**. Trá
 | `WBROWSER_PORT` | `7981` | Puerto del motor de control |
 | `WBROWSER_PROXY` | — | Envía todo el tráfico por este proxy: `http://host:port` o `socks5://host:port` (pasarela residencial, anclaje de un móvil, un equipo en la línea de casa). Sin usuario/contraseña — Chrome no los usa; autoriza tu IP o usa un reenviador local. Solo se lee al arrancar Chrome. |
 | `WBROWSER_LANG` | — | Fija el idioma en cada arranque de este perfil, p. ej. `ko-KR`: idioma de la interfaz de Chrome y `Accept-Language`. Sin valor: Chrome sigue al sistema. |
-| `WBROWSER_AGENT` | automático | Nombre mostrado en el borde y la pestaña |
+| `WBROWSER_AGENT` | automático | Nombre mostrado en `wb tabs` |
 | `WBROWSER_MCP_TOKEN` | — | **Obligatorio** para MCP remoto |
 | `WBROWSER_NOTES` | — | Directorio para registros de trabajo (opcional) |
 

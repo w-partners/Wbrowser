@@ -305,13 +305,13 @@ and only your own tabs are ever closed. (0.13.9)
 ```bash
 wb tabs      # every tab, and who is driving it
 wb take 3    # the user hands you a tab they were working in
-wb release   # give it back, and drop the [agent] label
+wb release   # give it back, and drop its record
 wb close     # close only the tabs you opened
 ```
 
 🔵 You work in **your own tab** — you never inherit the one the user is reading, and
-you never pull the window to the front. The tab title shows `[<agent>] …` and the page
-carries a translucent "in control" banner, so the user can always see it is you.
+you never pull the window to the front. `wb tabs` shows who drives each
+tab; nothing is written into the page.
 
 🔵 The engine caps how many tabs agents leave open: when it opens a new one it first
 closes any agent tab that went blank, and if more than 8 agent tabs are alive it closes
@@ -533,8 +533,7 @@ wb browsers          # list them
 wb -b work restart   # close its Chrome cleanly (cookies kept), start it again, compare logins
 ```
 
-Tab titles read `[browser-tab]`: `[1-2]` is the second tab of browser 1, `[2-1]` the
-first tab of browser 2. That is how you point at one tab among several browsers.
+Tabs are numbered per browser in `wb -b <name> tabs`; that is how you point at one.
 
 🔵 No `-b` means browser 1 — the Chrome you were already logged into, unchanged. The
 number is fixed once assigned, so `[2-1]` today is `[2-1]` tomorrow.
@@ -676,14 +675,9 @@ way. Closing it made x.com open instantly.
 an older build and a page times out while everything else is fast, close that tab by hand or use a
 different `--tab` name.
 
-### `wb close --agent` when the page rewrote its title
+### `wb close --agent`
 
-The title tag is **a hint, not the record.** The page owns its title: an SPA rewrites it whenever it
-likes (X does, for the unread count), and once anything replaces the document the tag is gone for
-good. From 0.32.0 `wb close --agent <name>` handles that — it scans titles first, and if nothing
-matches it asks each page directly via `window.__wbrowserAgent`, printing *"title tags were gone
-(the page rewrote them)"* when it had to. The raw-CDP lane does the same before refusing to attach.
+It closes the tabs recorded for that agent in `~/.wbrowser/owners-<port>.json`.
 
-🔴 **Only exact answers are claimed.** A page that does not answer is left alone — a tab nobody can
-identify is never closed. If you are on an older build and `wb close --agent` says "no open tabs"
-while your tabs are on screen, close them by URL instead.
+🔴 A tab that is not on record is never closed. Tabs opened before 0.37.0 are not on record —
+close those by hand or by URL.

@@ -17,11 +17,10 @@ profile, so this runs a dedicated one and **you sign in there once.** After that
 session persists — one Google sign-in also carried YouTube and two systems that use
 "Sign in with Google" on a real profile we measured. It is one setup, not zero.
 
-![Wbrowser driving a real Chrome tab, with the in-control banner visible](docs/media/demo.gif)
+![Wbrowser driving a real Chrome tab](docs/media/demo.gif)
 
-<sub>The agent works in its own tab. The border and the `[agent]` title say who is
-driving, so you can always tell at a glance — recorded in a signed-out profile with
-`scripts/make-demo.sh`.</sub>
+<sub>The agent works in its own tab. (Recorded before 0.37.0, when a border and an `[agent]`
+title were drawn into the page; `wb tabs` shows who is driving now.)</sub>
 
 And it goes the other way: get halfway through something tedious, then hand that
 exact tab over — `./wb take 2` — and the agent carries on from the page you built.
@@ -455,25 +454,17 @@ visible from outside. A step that hits a page needing a person stops the job.
 
 ---
 
-## Who's driving? (visual indicator)
+## Who's driving?
 
-When an agent is controlling the browser, you see it:
-
-- **A translucent border** around the page, with a label: `🤖 my-agent in control`
-- **The tab title** gets prefixed: `[my-agent] Dashboard`
-
-The border fades after 6 seconds of inactivity, so "in control" actually means
-*right now*. Colors are derived from the agent name, so multiple agents are
-distinguishable at a glance.
-
-The tab prefix survives navigation — a `MutationObserver` re-applies it whenever
-the page rewrites its own title (which SPAs do constantly).
+`wb tabs` lists every open tab and which agent drives it. Nothing is written into the page: no
+title prefix, no border, no variables a site could read. The record is
+`~/.wbrowser/owners-<port>.json`, keyed by Chrome's own tab id, so it survives navigation and
+engine restarts.
 
 🔵 **The label is never silently absent.** The agent name normally comes from the
 working directory (`.../AGENT/<name>`); when that yields nothing — running from the
 repo root, for instance — it falls back to `agent@<user>` rather than an empty name.
-An unnamed agent would have produced a bare title and no banner, which looks exactly
-like no agent being present. Set it explicitly with `WIN_AGENT=<name>`.
+An unnamed agent's tabs would look exactly like yours in `wb tabs`. Set it explicitly with `WIN_AGENT=<name>`.
 
 ### Several agents, several tabs, at once
 
@@ -692,7 +683,7 @@ This tool drives a browser that holds **all your logins**. Treat it accordingly.
 | `WBROWSER_PORT` | `7981` | Control engine port |
 | `WBROWSER_PROXY` | — | Send all traffic through this proxy: `http://host:port` or `socks5://host:port` (a residential gateway, a phone tether, a box on your home line). No username/password — Chrome cannot use them; allowlist your IP or run a local forwarder. Read at Chrome start only. |
 | `WBROWSER_LANG` | — | Pin the language for every run of this profile, e.g. `ko-KR` — sets Chrome's UI language and `Accept-Language`. Unset: Chrome follows the system. |
-| `WIN_AGENT` | derived | Name shown in banner and tab title |
+| `WIN_AGENT` | derived | Name shown in `wb tabs` |
 | `WIN_TAB` | `main` | Which of that agent's tabs to drive |
 | `WBROWSER_MCP_TOKEN` | — | **Required** for remote MCP |
 | `WBROWSER_NOTES` | — | Directory for daily work logs (optional) |
