@@ -13,7 +13,7 @@ const path = require('path');
 /** Is the dependency actually loadable from this checkout? */
 function isInstalled() {
   try {
-    require.resolve('playwright', { paths: [__dirname] });
+    require.resolve('patchright-core', { paths: [__dirname] });
     return true;
   } catch {
     return false;

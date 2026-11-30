@@ -5,6 +5,16 @@ has the detail.
 
 ---
 
+## Unreleased
+
+- The engine no longer leaves marks a site can read: no title prefix, no window globals, no
+  border drawn into the page. Who drives a tab is in `wb tabs` (`~/.wbrowser/owners-<port>.json`).
+- Uses patchright-core instead of playwright, so the CDP Runtime domain is not held open on
+  every page. Run `npm install` after updating.
+- ⚠️ `console` / `errors` now read the current document's log when asked; lines from before a
+  navigation are gone. The Runtime domain is on only for that moment.
+- `read` reads again, once, when the page is replaced while it is being read.
+
 ## 0.36.1 — 2026-11-16
 
 - Docs: the `restart` note no longer says a long-running Chrome holds "gigabytes" of deleted

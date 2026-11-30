@@ -20,7 +20,12 @@ const http = require('http');
 //    message — see the note there for why this is not inlined.
 require('./preflight').requireInstalled();
 
-const { chromium } = require('playwright');
+// 🔵 Patchright: playwright's API without the CDP `Runtime.enable` it normally holds open on every
+//    page. That one call is visible to the page (it serializes console arguments), and measured
+//    2026-11-30 it was what a detector flagged on ours while Aside passed the same test.
+//    🔴 Two differences to know: `evaluate` runs in an isolated world unless its fourth argument
+//    is `false`, and page 'console' events never fire (see readConsole).
+const { chromium } = require('patchright-core');
 const { appendJournal } = require('./journal');
 const vault = require('./vault');
 const loginfields = require('./loginfields');
@@ -30,6 +35,7 @@ const human = require('./human');
 const identity = require('./identity');
 const challenge = require('./challenge');
 const idem = require('./idem');
+const owners = require('./owners');
 
 // Transport for human.js on the playwright path. connectOverCDP pages have no fixed viewport
 // (viewportSize() is null), so ask the page.
@@ -622,16 +628,49 @@ let ctxAccounts = new Map();      // BrowserContext -> account string (only once
 // 🔵 Console / network records. Kept per page in a ring buffer.
 //    Records survive navigation (needed to see what broke things).
 const RING = 300;                 // max entries kept per page
-const pageLogs = new WeakMap();   // Page -> { console: [], errors: [], requests: [] }
+const pageLogs = new WeakMap();   // Page -> { requests: [] }
 
 function logsOf(page) {
-  if (!pageLogs.has(page)) pageLogs.set(page, { console: [], errors: [], requests: [] });
+  if (!pageLogs.has(page)) pageLogs.set(page, { requests: [] });
   return pageLogs.get(page);
 }
 
 function push(arr, item) {
   arr.push(item);
   if (arr.length > RING) arr.shift();
+}
+
+// Console lines and uncaught exceptions, read on request. Chrome buffers them per document and
+// replays the buffer when the Runtime domain is enabled, so enabling it for a moment gets what
+// was already logged without holding it open (a page can notice it while it is on).
+// 🔴 Only the current document's lines — Chrome drops the buffer on navigation.
+async function readConsole(page) {
+  const out = { console: [], errors: [] };
+  const s = await page.context().newCDPSession(page);
+  try {
+    s.on('Runtime.consoleAPICalled', (e) => {
+      const top = ((e.stackTrace || {}).callFrames || [])[0] || {};
+      push(out.console, {
+        type: e.type,
+        text: (e.args || []).map((v) => ('value' in v ? (typeof v.value === 'string' ? v.value : JSON.stringify(v.value))
+          : v.unserializableValue || v.description || v.type)).join(' ').slice(0, 2000),
+        url: top.url || '', line: top.lineNumber, at: new Date(e.timestamp).toISOString(),
+      });
+    });
+    s.on('Runtime.exceptionThrown', (e) => {
+      const d = e.exceptionDetails;
+      const full = (d.exception && d.exception.description) || d.text || '';
+      push(out.errors, {
+        message: full.split('\n')[0].slice(0, 2000),
+        stack: full.split('\n').slice(0, 5).join('\n'),
+        at: new Date(e.timestamp).toISOString(),
+      });
+    });
+    await s.send('Runtime.enable');
+    await new Promise((r) => { setTimeout(r, 150); });   // the replay arrives as events
+    await s.send('Runtime.disable');
+  } finally { await s.detach().catch(() => {}); }
+  return out;
 }
 
 // Attach listeners to a page only once. Attaching twice duplicates every log entry.
@@ -641,23 +680,6 @@ function wireLogging(page) {
   wired.add(page);
   const L = logsOf(page);
 
-  page.on('console', (msg) => {
-    push(L.console, {
-      type: msg.type(),                    // log / warn / error / info …
-      text: msg.text().slice(0, 2000),
-      url: (msg.location() || {}).url || '',
-      line: (msg.location() || {}).lineNumber,
-      at: new Date().toISOString(),
-    });
-  });
-  // Uncaught exceptions — the ones console.error never catches land here
-  page.on('pageerror', (err) => {
-    push(L.errors, {
-      message: String(err && err.message ? err.message : err).slice(0, 2000),
-      stack: String(err && err.stack ? err.stack : '').split('\n').slice(0, 5).join('\n'),
-      at: new Date().toISOString(),
-    });
-  });
   // Failed requests — 404 / CORS / network errors
   page.on('requestfailed', (req) => {
     push(L.requests, {
@@ -828,36 +850,25 @@ async function getTab(name, accountHint, strict, agent, mustExist = false, _revi
   //    fresh tab and abandons the one holding its work. Measured 2026-08-24: after a restart
   //    a tab named 'research' was left on a GitHub page and a blank one took its place.
   //
-  //    So before opening anything, ask the pages themselves. stampTitle wrote the agent and
-  //    tab name into each page it drove, and that survives the engine dying.
+  //    So before opening anything, look the open tabs up in owners.js, which survives the engine dying.
   for (const p of targetCtx.pages()) {
     if (p.isClosed()) continue;
     try {
-      // 🔴 Cap every probe. `evaluate` waits for the page to be ready, and a tab that is
-      //    mid-navigation or hung never answers — one such tab in the window and the whole
-      //    scan blocks forever. Measured 2026-08-24: the request never returned at all.
-      //    A probe that misses is fine (we just open a new tab); a probe that hangs is not.
-      const owner = await Promise.race([
-        p.evaluate(() => ({
-          agent: window.__wbrowserAgent, tab: window.__wbrowserTab, mark: window.__wbrowserMark,
-        })),
-        new Promise((res) => { setTimeout(() => res(null), 800); }),
-      ]);
-      // 🔵 Restore the tab's permanent id from the page itself, so an engine restart
-      //    does not renumber it. The mark reads "1-3"; the id is the part after the dash.
-      if (owner && owner.mark && !tabIds.has(p)) {
-        const prev = parseInt(String(owner.mark).split('-')[1], 10);
-        if (Number.isInteger(prev)) {
-          tabIds.set(p, prev);
-          if (prev > tabSeq) tabSeq = prev;      // never hand out an id already in use
-        }
+      // 🔴 Capped inside targetIdOf — a probe that misses is fine (we just open a new tab); a
+      //    probe that hangs blocks every request (measured 2026-08-24).
+      const tid = await targetIdOf(p);
+      const owner = tid && owners.get(CDP, tid);
+      // 🔵 Restore the tab's permanent id, so an engine restart does not renumber it.
+      if (owner && Number.isInteger(owner.id) && !tabIds.has(p)) {
+        tabIds.set(p, owner.id);
+        if (owner.id > tabSeq) tabSeq = owner.id;   // never hand out an id already in use
       }
       if (owner && owner.agent === (agent || '') && owner.tab === tabName) {
         tabs.set(key, p);
         wireLogging(p);
         return p;
       }
-    } catch { /* chrome:// and cross-origin pages cannot be asked — skip them */ }
+    } catch (e) { if (/^owners:/.test(e.message)) throw e; /* the tab went away — skip it */ }
   }
   // 🔴 Every tab an agent drives is a tab the agent opened. Including 'main'.
   //
@@ -899,6 +910,10 @@ async function getTab(name, accountHint, strict, agent, mustExist = false, _revi
   // 🔵 The session is shared, so a new tab is already logged in — that was the real point
   //    of inheriting, and opening a tab keeps it. What is lost is only that the agent
   //    starts on about:blank instead of a page, which every caller follows with a goto.
+  try {
+    const live = await require('./rawcdp').getJSON(`${CDP}/json/list`);
+    owners.prune(CDP, live.map((t) => t.id));
+  } catch (e) { if (/^owners:/.test(e.message)) throw e; /* Chrome did not list — prune next time */ }
   const page = recordOpened(await targetCtx.newPage());
   tabs.set(key, page);
   wireLogging(page);       // start recording console / errors / failed requests from here on
@@ -910,8 +925,8 @@ async function getTab(name, accountHint, strict, agent, mustExist = false, _revi
 //      abandoned-tab state a failed operation leaves behind).
 //   2. if more than MAX_AGENT_TABS agent tabs are still alive, close the oldest first
 //      (by permanent id — the lowest id is the oldest) until we are back under the cap.
-// 🔴 A tab is "an agent's" ONLY if it carries the __wbrowserMark stamp. A tab the human
-//    opened, or a login tab, carries no mark and is never counted and never closed.
+// 🔴 A tab is "an agent's" ONLY if owners.js has it. A tab the human
+//    opened, or a login tab, is not on record and is never counted and never closed.
 const MAX_AGENT_TABS = 8;
 // 🔴 The engine's own record of the tabs it opened. Asking the page ("do you carry our
 //    mark?") is the only way to recognise a tab opened before this engine started, but it is
@@ -933,13 +948,13 @@ async function reapAgentTabs(ctx) {
     let info = null;
     try {
       info = await Promise.race([
-        p.evaluate(() => ({ mark: window.__wbrowserMark, url: location.href })),
+        p.evaluate(() => ({ url: location.href })),
         new Promise((res) => { setTimeout(() => res(null), 600); }),
       ]);
     } catch { /* chrome:// / cross-origin — cannot ask, so treat as not-ours */ }
-    const ours = openedPages.has(p);
-    // 🔴 no mark and not opened by us → not an agent tab → leave it
-    if (!(info && info.mark) && !ours) continue;
+    const tid = openedPages.has(p) ? null : await targetIdOf(p);
+    // 🔴 not opened by us and not on record → not an agent tab → leave it
+    if (!openedPages.has(p) && !(tid && owners.get(CDP, tid))) continue;
     // A page that did not answer is not known to be blank, so it is only ever capped, never
     // closed as dead.
     marked.push({ page: p, id: tabIds.get(p) || 0, blank: !!info && (info.url || '') === 'about:blank' });
@@ -960,6 +975,15 @@ async function reapAgentTabs(ctx) {
 // Coordinate-based driving silently clicks the wrong place when the window size
 // or scroll position changes.
 async function summarize(page) {
+  // 🔵 The document can be replaced mid-read (the last command's submit is still landing). A read
+  //    has no side effect, so read the new document, once.
+  try { return await summarizeOnce(page); } catch (e) {
+    if (!/Execution context was destroyed/.test(e.message)) throw e;
+    await page.waitForLoadState('domcontentloaded', { timeout: 8000 }).catch(() => {});
+    return summarizeOnce(page);
+  }
+}
+async function summarizeOnce(page) {
   return page.evaluate(() => {
     const txt = (s) => (s || '').replace(/\s+/g, ' ').trim().slice(0, 60);
     const vis = (el) => {
@@ -1080,28 +1104,6 @@ function accountForUrl(url) {
   }
 }
 
-// 🔵 Show on screen that the browser is under control — a translucent border band
-//    plus the agent name. It must be immediately visible on screen that we are driving.
-//
-//    Design principles:
-//    · pointer-events:none — if the band intercepted clicks the user could not click there
-//    · top z-index + position:fixed — shows up regardless of the site's layout
-//    · self-expiring — it must disappear when work ends, or "currently controlled" means nothing
-//    · reattaches after navigation (it is called on every act)
-const BANNER_TTL_MS = 6000;
-const titleScripted = new WeakSet();
-
-// 🔵 Stamp the agent name into the tab label and **keep it there**.
-//
-//    Problem: the stamp disappears on navigation, because the site overwrites
-//    document.title with its own value. SPAs especially refresh the title on every
-//    route change, so stamping once does not survive.
-//
-//    Solution: watch <title> with a MutationObserver and re-apply the prefix the
-//    moment it goes missing.
-//    · Registering via addInitScript applies it automatically to **every subsequent
-//      navigation** as well.
-//    · Re-entrancy guard: the observer fires even while we are writing, so a flag blocks it.
 // 🔵 The coordinate for a tab: "<browser>-<id>", e.g. "1-3". The id is the permanent
 //    per-tab counter (tabIds), NOT the tab's current position — position renumbers
 //    when a tab closes, which is exactly what made "[1-3]" ambiguous. A tab keeps its
@@ -1111,118 +1113,34 @@ function idOf(page) {
   if (!tabIds.has(page)) tabIds.set(page, nextTabId());
   return tabIds.get(page);
 }
-function coordOf(page) {
-  try { return `${BROWSER_NUM}-${idOf(page)}`; }
-  catch { return `${BROWSER_NUM}-?`; }
+// Chrome's own id for a tab. Capped: a hung tab must not stall whoever is scanning.
+const targetIds = new WeakMap();
+async function targetIdOf(page) {
+  if (targetIds.has(page)) return targetIds.get(page);
+  const ask = (async () => {
+    const s = await page.context().newCDPSession(page);
+    try {
+      const { targetInfo } = await s.send('Target.getTargetInfo');
+      targetIds.set(page, targetInfo.targetId);
+      return targetInfo.targetId;
+    } finally { s.detach().catch(() => {}); }
+  })().catch(() => null);
+  return Promise.race([ask, new Promise((r) => { setTimeout(() => r(null), 800); })]);
 }
 
-// 🔴 ONE source for the title stamp. It used to live inside stampTitle(), which takes a
-//    playwright `page` — so the raw-CDP fallback, which has no page object, opened tabs with no
-//    stamp at all. Measured 2026-10-03 (influencer-whitegun): on the fallback, /act opened tabs
-//    that `wb close --agent <name>` then could not find — "no open tabs", 0 closed, while the
-//    tabs were right there. The agent could not clean up after itself and could not tell its own
-//    tabs from anyone else's.
-//    🔵 Same failure shape as the dead-tab cleanup that lived only in rawcdp.js (L-20261003-01):
-//       behaviour that differs by code path, where the path nobody tests is the broken one.
-//       So this is a module-level function both lanes call, not two copies.
-const TITLE_INSTALL = ({ tag, tab, mark }) => {
-    const KEY = '__wbrowserTitleGuard';
-    window.__wbrowserAgent = tag;
-    // 🔵 The tab key lives in the page, not only in the engine's memory. The engine's map
-    //    is lost when it restarts; this is not, so the tab can be adopted back afterwards.
-    window.__wbrowserTab = tab;
-    window.__wbrowserMark = mark;              // e.g. "1-2": browser 1, tab 2
-    const apply = () => {
-      if (window[KEY]) return;                 // we are writing right now — prevent recursion
-      // 🔵 `[1-2] agent` — browser number, tab number, then who is driving. The
-      //    coordinate is how a person points at one tab among several browsers; the
-      //    agent name is who to blame if it moves. Both, because they answer different
-      //    questions.
-      const want = `[${window.__wbrowserMark}] ${window.__wbrowserAgent} `;
-      const cur = document.title || '';
-      if (cur.startsWith(want)) return;
-      window[KEY] = true;
-      try {
-        document.title = want + cur.replace(/^\[[^\]]*\]\s*\S*\s*/, '').replace(/^\[[^\]]*\]\s*/, '');
-      } finally {
-        window[KEY] = false;
-      }
-    };
-    apply();
-    if (window.__wbrowserTitleObs) return;      // already observing
-    const head = document.head || document.documentElement;
-    if (!head) return;
-    window.__wbrowserTitleObs = new MutationObserver(apply);
-    window.__wbrowserTitleObs.observe(head, {
-      subtree: true, childList: true, characterData: true,
-    });
-};
-
-async function stampTitle(page, agent, tabName, coord) {
-  const install = TITLE_INSTALL;
-  const arg = { tag: agent, tab: tabName, mark: coord || `${BROWSER_NUM}-?` };
-  try {
-    // Apply immediately to the current page
-    await page.evaluate(install, arg);
-  } catch { /* blocked on chrome:// and similar pages */ }
-
-  try {
-    // Also apply to every document opened from now on (register once per tab)
-    if (!titleScripted.has(page)) {
-      titleScripted.add(page);
-      await page.addInitScript(install, arg);
-    }
-  } catch { /* even if registration fails, the immediate apply above still holds */ }
+async function recordedDriver(page) {
+  const tid = await targetIdOf(page);
+  const r = tid && owners.get(CDP, tid);
+  return r ? `${r.agent}::${r.tab}` : null;
 }
 
-async function showBanner(page, agent) {
-  try {
-    await page.evaluate(({ tag, ttl }) => {
-      const ID = '__wbrowser_ctrl_banner';
-      let el = document.getElementById(ID);
-      if (!el) {
-        el = document.createElement('div');
-        el.id = ID;
-        document.documentElement.appendChild(el);
-      }
-      // Derive the color from the agent name — several agents attached at once stay distinguishable.
-      let h = 0;
-      for (let i = 0; i < tag.length; i += 1) h = (h * 31 + tag.charCodeAt(i)) % 360;
-
-      el.style.cssText = [
-        'position:fixed', 'inset:0', 'z-index:2147483647',
-        'pointer-events:none',                       // 🔴 must not intercept clicks
-        `border:6px solid hsla(${h},85%,55%,0.55)`,
-        'box-sizing:border-box',
-        `box-shadow:inset 0 0 22px hsla(${h},85%,55%,0.28)`,
-        'transition:opacity .25s',
-      ].join(';');
-
-      // Name badge (top-left)
-      let lab = el.firstElementChild;
-      if (!lab) { lab = document.createElement('div'); el.appendChild(lab); }
-      lab.textContent = `🤖 ${tag} in control`;
-      lab.style.cssText = [
-        'position:absolute', 'top:0', 'left:14px',
-        `background:hsla(${h},85%,45%,0.88)`, 'color:#fff',
-        'font:600 12px/1 system-ui,"Malgun Gothic",sans-serif',
-        'padding:5px 11px', 'border-radius:0 0 7px 7px',
-        'letter-spacing:.2px', 'white-space:nowrap',
-      ].join(';');
-
-      // Disappears on its own once work stops. The next act refreshes the timer.
-      if (window.__wbrowserBannerTimer) clearTimeout(window.__wbrowserBannerTimer);
-      el.style.opacity = '1';
-      window.__wbrowserBannerTimer = setTimeout(() => {
-        const n = document.getElementById(ID);
-        if (!n) return;
-        n.style.opacity = '0';
-        setTimeout(() => { const m = document.getElementById(ID); if (m) m.remove(); }, 300);
-      }, ttl);
-    }, { tag: agent, ttl: BANNER_TTL_MS });
-  } catch {
-    // Scripts are blocked on chrome:// pages and the like. A failed banner must not block the work.
-  }
+// Record whose tab this is — outside the page (owners.js), so the site cannot see it.
+// Returns false when Chrome did not give an id in time; the caller says so.
+async function recordOwner(page, agent, tabName) {
+  const tid = await targetIdOf(page);
+  if (!tid) return false;
+  owners.set(CDP, tid, { agent, tab: tabName, id: idOf(page) });
+  return true;
 }
 
 // 🔴 Say "nothing matches that selector" instead of letting the first real action
@@ -1304,7 +1222,7 @@ async function actViaRawCDP(cmd, tab) {
   const done = [];
   const raw = new RawCDP(CDP);
   try {
-    // Match the page by the tab stamp the engine wrote into its title ("[b-id] agent ...").
+    // Match the page by the owner record (owners.js).
     // 🔵 If no live tab exists for this agent, a navigating command opens its own — raw CDP can
     //    now create the tab (createTab), so the fallback is a COMPLETE path, not read-only. A
     //    command with nothing to navigate to (eval/read/click alone) still needs an existing tab.
@@ -1319,12 +1237,9 @@ async function actViaRawCDP(cmd, tab) {
         rawOpened.push(await raw.createTab('about:blank', { newWindow: !!cmd.newwindow }));
         done.push(cmd.newwindow ? 'newwindow' : 'newtab');
         openedTab = true;
-        // 🔴 Stamp it. Without this the fallback opens tabs that nothing can identify later:
-        //    `wb close --agent <name>` matches on the title tag, so it reported "no open tabs"
-        //    and closed 0 while the agent's own tabs sat open (measured 2026-10-03). An agent
-        //    that cannot find its own tabs cannot clean up, and cannot tell them from a human's.
-        //    🔵 Same script as the playwright lane (TITLE_INSTALL) — one source, so the two
-        //       lanes cannot drift into stamping different things.
+        // 🔴 Record it. Without this the fallback opens tabs nothing can identify later
+        //    (measured 2026-10-03: `wb close` closed 0 while the agent's tabs sat open).
+        if (cmd.agent) owners.set(CDP, rawOpened[rawOpened.length - 1], { agent: cmd.agent, tab: cmd.tab || 'main' });
       } else {
         throw e;   // no tab and nothing opens one — the honest "run go first" error stands
       }
@@ -1357,32 +1272,6 @@ async function actViaRawCDP(cmd, tab) {
           .catch(() => -1);
         if (len > 0 && len === last) { stable += 1; if (stable >= 2) break; } else { stable = 0; }
         last = len;
-      }
-    }
-    // 🔴 Stamp AFTER the page has settled, and VERIFY it took.
-    //    First attempt stamped right after createTab and reported `stamped` — but the tab is
-    //    about:blank or mid-navigation at that moment, and the navigation replaces the document,
-    //    taking the title with it. Measured 2026-10-03: `done:["newtab","stamped"]` while the
-    //    title was a bare "Example Domain". 🔴 That is the silent-failure shape this very change
-    //    was fixing: reporting work that did not land. So read the title back and only claim it
-    //    when it is actually there.
-    //    🔵 Why it matters: `wb close --agent <name>` matches on this tag. Without it an agent
-    //       cannot find — or clean up — its own tabs (influencer-whitegun, 2026-10-03: five tabs
-    //       left open because none could be told apart from a human's).
-    if (openedTab && cmd.agent) {
-      try {
-        await raw.evaluate(
-          `(${TITLE_INSTALL.toString()})(${JSON.stringify({
-            tag: cmd.agent, tab: cmd.tab || 'main', mark: `${BROWSER_NUM}-?`,
-          })})`,
-          false,
-        );
-        const got = await raw.evaluate('document.title').catch(() => '');
-        if (typeof got === 'string' && got.includes(cmd.agent)) done.push('stamped');
-        else result.stampWarning = 'could not tag this tab with the agent name — '
-          + `"wb close --agent ${cmd.agent}" will not find it. Close it by URL or by hand.`;
-      } catch (e) {
-        result.stampWarning = `tagging this tab failed: ${String(e.message || e).split('\n')[0]}`;
       }
     }
     // 🔴 Same stop rule as the main lane (challenge.js): a page wanting a person halts input.
@@ -2179,23 +2068,10 @@ async function act(cmd) {
     if (halted) halt(halted);
   }
 
-  // 🔵 Make it visible who is in control.
-  //    ① tab title    — tells them apart in the tab bar
-  //    ② border band  — shows on screen right away who is touching this window
-  //
-  // 🔴 Do not narrow this condition to goto/click/newtab. Work done only through
-  //    eval/type/press would get no indicator — a tab that submitted 20 entries
-  //    actually ended up with no indicator at all.
-  if (cmd.agent) {
-    // 🔴 Cap these. They are cosmetic — a title and a banner — and neither is worth
-    //    hanging the command. A tab that dies between the liveness check above and
-    //    this line leaves them waiting forever, which is how a `goto` to a large
-    //    text/plain file used to swallow every command that followed it.
-    //    Losing the label on a dying tab is fine. Losing the command is not.
-    await Promise.race([
-      (async () => { await stampTitle(page, cmd.agent, tab, coordOf(page)); await showBanner(page, cmd.agent); })(),
-      new Promise((res) => { setTimeout(res, 5000); }),
-    ]).catch(() => {});
+  // 🔵 Who is driving this tab, kept outside the page. `wb tabs` shows it, `wb close` uses it.
+  if (cmd.agent && !await recordOwner(page, cmd.agent, tab)) {
+    result.ownerWarning = 'could not record this tab as yours (Chrome did not give its id in time) — '
+      + `"wb close --agent ${cmd.agent}" may not find it until the next command on it.`;
   }
   if (cmd.wait) { await page.waitForTimeout(Math.min(cmd.wait, 15000)); done.push(`wait ${cmd.wait}ms`); }
 
@@ -2214,7 +2090,9 @@ async function act(cmd) {
         const v = (0, eval)(src);
         // Non-serializable values such as DOM nodes fall back to a string
         try { JSON.stringify(v); return v; } catch { return String(v); }
-      }, cmd.eval);
+        // 🔵 false = the page's own world: `wb eval` is documented as typing into the console, so
+        //    it must see the page's variables. Everything else runs isolated.
+      }, cmd.eval, undefined, false);
       evalResult = out;
       done.push('eval');
     } catch (e) {
@@ -2255,8 +2133,11 @@ async function act(cmd) {
     const rx = cmd.filter ? new RegExp(cmd.filter, 'i') : null;
     const take = (arr, n) => (rx ? arr.filter((x) => rx.test(JSON.stringify(x))) : arr)
       .slice(-(n || 50));
-    if (cmd.console) result.console = take(L.console, cmd.limit);
-    if (cmd.errors) result.errors = take(L.errors, cmd.limit);
+    if (cmd.console || cmd.errors) {
+      const R = await readConsole(page);
+      if (cmd.console) result.console = take(R.console, cmd.limit);
+      if (cmd.errors) result.errors = take(R.errors, cmd.limit);
+    }
     if (cmd.network) result.network = take(L.requests, cmd.limit);
   }
   // 🔴 Read first, and never let one part take the others down with it. Reported
@@ -2691,7 +2572,9 @@ const server = http.createServer(async (req, res) => {
         id: idOf(p),                       // 🔵 the permanent id — this is what [1-<id>] shows
         url: p.url(),
         title: await titleOf(p),
-        drivenBy: driven.get(p) || null,   // null = nobody is driving it, i.e. it is yours
+        // null = nobody is driving it, i.e. it is yours. The record covers tabs driven before
+        // this engine started.
+        drivenBy: driven.get(p) || await recordedDriver(p),
       })));
       const named = [...tabs.entries()].filter(([, p]) => !p.isClosed())
         .map(([name, p]) => ({ name, url: p.url() }));
@@ -2718,7 +2601,7 @@ const server = http.createServer(async (req, res) => {
       const tabName = body.tab || 'main';
       tabs.set(`${agent}::${tabName}`, page);
       wireLogging(page);
-      await stampTitle(page, agent, tabName, coordOf(page));
+      await recordOwner(page, agent, tabName);
       return res.end(JSON.stringify({
         taken: { n: idx, url: page.url(), title: await titleOf(page) },
         as: { agent, tab: tabName },
@@ -2734,16 +2617,8 @@ const server = http.createServer(async (req, res) => {
         return res.end(JSON.stringify({ error: `Nothing held as '${key}'.` }, null, 2));
       }
       tabs.delete(key);
-      // 🔵 Drop the label too, so the tab bar stops claiming an agent is on it.
-      try {
-        await page.evaluate(() => {
-          if (window.__wbrowserTitleObs) { window.__wbrowserTitleObs.disconnect(); }
-          delete window.__wbrowserTitleObs;
-          delete window.__wbrowserAgent;
-          delete window.__wbrowserTab;
-          document.title = (document.title || '').replace(/^\[[^\]]*\]\s*/, '');
-        });
-      } catch { /* the page may be gone or unreachable — the handle is released either way */ }
+      const tid = page.isClosed() ? null : await targetIdOf(page);
+      if (tid) owners.del(CDP, tid);
       return res.end(JSON.stringify({ released: key, url: page.isClosed() ? null : page.url() }, null, 2));
     }
     if (req.method === 'POST' && req.url === '/act') {

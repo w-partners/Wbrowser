@@ -12,23 +12,24 @@
 const { test } = require('node:test');
 const assert = require('node:assert');
 
+process.env.WBROWSER_OWNERS_DIR = require('fs').mkdtempSync(require('path').join(require('os').tmpdir(), 'wb-owners-'));
 const { chooseCandidates, RawCDP } = require('../rawcdp.js');
 
 const pages = [
-  { title: '[1-34] idifference-primary  my site', webSocketDebuggerUrl: 'ws://mine' },
+  { id: 'mine', title: '[1-34] idifference-primary  my site', webSocketDebuggerUrl: 'ws://mine' },
   { title: '(7) Threads — @someone_else', webSocketDebuggerUrl: 'ws://theirs1' },
   { title: 'Instagram', webSocketDebuggerUrl: 'ws://theirs2' },
 ];
 
 test('with a name, only this agent’s stamped tabs are candidates', () => {
-  const got = chooseCandidates(pages, 'idifference-primary');
+  const got = chooseCandidates(pages, 'idifference-primary', ['mine']);
   assert.equal(got.length, 1);
   assert.equal(got[0].webSocketDebuggerUrl, 'ws://mine');
 });
 
 test('a stranger’s tab is never a candidate when a name is given', () => {
   // The heart of the leak: even if it is the only *live* tab, we must not offer it.
-  const got = chooseCandidates(pages, 'idifference-primary');
+  const got = chooseCandidates(pages, 'idifference-primary', ['mine']);
   assert.ok(!got.some((t) => /theirs/.test(t.webSocketDebuggerUrl)),
     'chooseCandidates returned another agent’s tab');
 });
@@ -65,11 +66,11 @@ test('without a name, every page is a candidate (no identity to protect)', () =>
 
 test('two tabs stamped for the same agent both stay candidates', () => {
   const many = [
-    { title: '[1-1] a-agent main', webSocketDebuggerUrl: 'ws://a1' },
-    { title: '[1-2] a-agent side', webSocketDebuggerUrl: 'ws://a2' },
+    { id: 'a1', title: '[1-1] a-agent main', webSocketDebuggerUrl: 'ws://a1' },
+    { id: 'a2', title: '[1-2] a-agent side', webSocketDebuggerUrl: 'ws://a2' },
     { title: 'someone else', webSocketDebuggerUrl: 'ws://b' },
   ];
-  const got = chooseCandidates(many, 'a-agent');
+  const got = chooseCandidates(many, 'a-agent', ['a1', 'a2']);
   assert.deepEqual(got.map((t) => t.webSocketDebuggerUrl), ['ws://a1', 'ws://a2']);
 });
 
@@ -113,6 +114,7 @@ test('attach closes THIS agent’s hung tab and refuses to close a stranger’s'
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${server.address().port}`;
   try {
+    require('../owners').set(base, 'MINE', { agent: 'my-agent', tab: 'main' });
     const raw = new RawCDP(base);
     await assert.rejects(
       () => raw.attach('my-agent'),

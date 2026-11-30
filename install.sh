@@ -42,7 +42,7 @@ MAC
     ;;
 esac
 
-[ -d "$DIR/node_modules/playwright" ] || {
+[ -d "$DIR/node_modules/patchright-core" ] || {
   echo "  · Installing dependencies…"
   (cd "$DIR" && npm install --no-audit --no-fund) || die "npm install failed"
 }

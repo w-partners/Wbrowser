@@ -27,7 +27,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.0.0",
-    "playwright": "^1.63.0"
+    "patchright-core": "1.64.3"
   },
   "repository": {
     "type": "git",

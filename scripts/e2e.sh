@@ -75,7 +75,7 @@ WBROWSER_PROFILE_DIR="$PROFILE" WBROWSER_CDP_PORT="$PORT_CDP" WBROWSER_HEADLESS=
 printf '· Starting the engine on port %s\n' "$PORT_ENGINE"
 CRED_FILE="$(mktemp -u --suffix=.enc)"   # throwaway vault for the autologin check
 WBROWSER_CDP_PORT="$PORT_CDP" WBROWSER_PORT="$PORT_ENGINE" WIN_AGENT="$AGENT" \
-  WBROWSER_CRED_FILE="$CRED_FILE" WBROWSER_CRED_AUDIT="$(mktemp -u)" WBROWSER_IDEM_FILE="$(mktemp -u)" \
+  WBROWSER_CRED_FILE="$CRED_FILE" WBROWSER_CRED_AUDIT="$(mktemp -u)" WBROWSER_IDEM_FILE="$(mktemp -u)" WBROWSER_OWNERS_DIR="$(mktemp -d)" \
   node engine.js >/dev/null 2>&1 &
 
 for _ in $(seq 1 25); do
@@ -118,11 +118,26 @@ check "build reports the running code, not the file" "$H2" "'9.9.9' not in (d.ge
 # --- goto + read ------------------------------------------------------------
 R=$(act '{"goto":"https://example.com","read":true,"agent":"'"$AGENT"'"}')
 check "goto example.com lands"          "$R" "d['page']['url'].startswith('https://example.com')"
-check "read returns the heading"        "$R" "d['page']['h1'] == 'Example Domain'"
+# 🔵 example.com itself dropped its <h1> (seen 2026-11-30), so make the heading here.
+act '{"eval":"document.body.insertAdjacentHTML(\"afterbegin\",\"<h1>WB heading</h1>\");1","agent":"'"$AGENT"'"}' >/dev/null
+RH=$(act '{"read":true,"agent":"'"$AGENT"'"}')
+check "read returns the heading"        "$RH" "d['page']['h1'] == 'WB heading'"
 check "read returns links"              "$R" "len(d['page']['links']) > 0"
-# 🔴 The tab title carries who is driving. Without it a person cannot tell an
-#    agent's tab from their own in the tab bar, which is the one safety feature here.
-check "the tab is labelled with the agent" "$R" "d['page']['title'].startswith('[$AGENT]')"
+# 🔴 Nothing of ours may be visible to the page — title, globals, banner. Who drives the tab is
+#    in /tabs instead.
+check "the page title is the site's own" "$R" "d['page']['title'] == 'Example Domain'"
+V=$(act '{"eval":"Object.getOwnPropertyNames(window).filter(function(k){return /wbrowser|playwright|__pw/i.test(k)}).length + document.querySelectorAll(\"[id*=wbrowser]\").length","agent":"'"$AGENT"'"}')
+check "the page carries no trace of us"  "$V" "d.get('result') == 0"
+# The detector's own script runs in the page: it fires when Runtime.enable is held open.
+V=$(act '{"eval":"(function(){var n=0;var e=new Error();Object.defineProperty(e,\"name\",{get:function(){n++;return \"x\"}});console.debug(e);return n})()","agent":"'"$AGENT"'"}')
+# One read is Chrome itself; a second is the DevTools agent (measured: off 1, on 2).
+check "console arguments are not serialized (no Runtime.enable)" "$V" "d.get('result') == 1"
+L=$(curl -s --max-time 20 "http://127.0.0.1:$PORT_ENGINE/tabs")
+check "tabs says who drives it" "$L" "any((t.get('drivenBy') or '').startswith('$AGENT::') for t in d['open'])"
+act '{"eval":"console.log(\"wb-e2e-log\");setTimeout(function(){throw new Error(\"wb-e2e-boom\")},0);1","agent":"'"$AGENT"'"}' >/dev/null
+C=$(act '{"console":true,"errors":true,"agent":"'"$AGENT"'"}')
+check "console lines are still readable"  "$C" "any('wb-e2e-log' in x['text'] for x in d['console'])"
+check "uncaught errors are still readable" "$C" "any('wb-e2e-boom' in x['message'] for x in d['errors'])"
 
 # 🔴 The reply has to say WHOSE tab it read. Tabs are keyed by (agent, tab), so two
 #    callers on the default `main` are on different pages — and the answer used to say
