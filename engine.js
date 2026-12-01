@@ -1927,10 +1927,13 @@ async function act(cmd) {
       //    but `location.href` stayed about:blank, and it took 20 minutes to find because
       //    nothing failed. A goto that lands nowhere is the silent success this tool must
       //    not produce — so check where we actually are and throw if it is not the target.
-      const where = await page.evaluate(() => location.href).catch(() => '');
-      const arrived = where && where !== 'about:blank' && (() => {
+      // 🔵 Mid-redirect the page has no context to ask; playwright still knows its address.
+      const where = await page.evaluate(() => location.href).catch(() => page.url());
+      // 🔵 A server that answered and sent us on (http → https, a login on another host) is an
+      //    arrival: comparing origins alone failed `goto http://naver.com` (2026-12-01).
+      const arrived = (resp && /^https?:/.test(where)) || (where && where !== 'about:blank' && (() => {
         try { return new URL(where).origin === new URL(cmd.goto).origin; } catch { return false; }
-      })();
+      })());
       if (!arrived) {
         const err = new Error(
           `goto reported success but the tab is at ${where || 'an unknown url'}, not ${cmd.goto}. `

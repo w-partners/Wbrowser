@@ -286,6 +286,8 @@ node -e '
     // Every tab asks for /favicon.ico. Left to the open-ended route below, each one holds a
     // connection forever, and at Chrome six per host later gotos stall until they time out.
     if (req.url === "/favicon.ico") { res.writeHead(404); res.end(); return; }
+    if (req.url === "/away") { res.writeHead(302, {Location: "http://localhost:" + req.socket.localPort + "/elsewhere"}); res.end(); return; }
+    if (req.url === "/elsewhere") { res.writeHead(200, {"Content-Type": "text/html"}); res.end("<title>Elsewhere</title><p>moved</p>"); return; }
     if (req.url === "/404") {
       res.writeHead(404, {"Content-Type": "text/html"});
       res.end("<!doctype html><html><head><title>Missing</title></head><body>gone</body></html>");
@@ -373,6 +375,10 @@ check "eval on an unopened tab errors, not silent blank" "$E" \
   "'no page for tab' in (d.get('error') or '')"
 check "and the error names the tab and the fix"          "$E" \
   "\"never-opened-\" in (d.get('error') or '') and \"go\" in (d.get('error') or '')"
+
+# 🔵 A redirect to another origin is an arrival (http → https, a login on another host).
+R=$(act "{\"goto\":\"http://127.0.0.1:$PORT_SLOW/away\",\"read\":true}")
+check "a goto redirected to another origin succeeds"       "$R"            "d['page']['title'] == 'Elsewhere' and not d.get('error')"
 
 # 🔴 goto to a page that returns 4xx must NOT crash and must surface the status. This goto has
 #    a real response object (resp), which is the branch a TDZ used to blow up on — external

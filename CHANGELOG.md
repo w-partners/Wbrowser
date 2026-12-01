@@ -5,6 +5,12 @@ has the detail.
 
 ---
 
+## 0.39.1 — 2026-12-01
+
+- `goto` no longer reports a failure when the site redirects to another address — `http://naver.com`
+  to `https://www.naver.com`, or a page that sends you to a login on another host. The page had
+  loaded; the command stopped there anyway. A tab that never left the page still fails.
+
 ## 0.39.0 — 2026-12-01
 
 - ⚠️ One tab per agent. Opening another closes the one before; a command in a second tab waits for the
