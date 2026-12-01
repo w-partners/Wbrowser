@@ -5,6 +5,16 @@ has the detail.
 
 ---
 
+## 0.39.2 — 2026-12-02
+
+- 🔒 What a password field holds no longer leaves the page. Chrome fills saved logins in by itself, and
+  `go` and `read` printed the value of the password field in plain text; clicking the field and `eval`
+  did too. Password, one-time-code and card fields now say `(filled)` or `(empty)`, without a length —
+  also when "show password" has turned the field into plain text. `eval` results, its errors and
+  `console` have those values replaced with `(hidden)`, frames and open shadow roots included.
+  Not caught: an eval that encodes the value first, and a screenshot of a password the page is showing.
+  If a saved password appeared in an earlier run's output, change it.
+
 ## 0.39.1 — 2026-12-01
 
 - `goto` no longer reports a failure when the site redirects to another address — `http://naver.com`

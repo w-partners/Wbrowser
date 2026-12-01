@@ -151,7 +151,9 @@ def main():
             #    element themselves and picked the wrong one. Measured 2026-08-25.
             val = x.get("value")
             n = x.get("length")
-            if val:
+            if x.get("secret"):
+                print("    - %s  (%s)  = %s" % (sel_of(x), hint, val or "(empty)"))
+            elif val:
                 print("    - %s  (%s)  = %r" % (sel_of(x), hint, val))
             elif n == 0:
                 print("    - %s  (%s)  = (empty)" % (sel_of(x), hint))

@@ -155,11 +155,11 @@ async function humanType(page, field, text, onInput) {
   // 🔵 Typos only where free text goes: a slip in a number/email/tel/url field can be refused
   //    by the field, and the Backspace then eats a character that was right.
   const kind = await field.evaluate((n) => ({
-    secret: n.type === 'password',
     rich: !('value' in n),
     plain: !('value' in n) || n.tagName === 'TEXTAREA' || ['text', 'search', ''].includes((n.getAttribute('type') || '').toLowerCase()),
     maxLength: n.maxLength > 0 ? n.maxLength : 0,
-  })).catch(() => ({ secret: true, rich: false, plain: false, maxLength: 0 }));
+  })).catch(() => ({ rich: false, plain: false, maxLength: 0 }));
+  kind.secret = await field.evaluate(`(${secretfield.isSecret})`).catch(() => true);
   const clear = async () => {
     const has = await field.evaluate((n) => (('value' in n) ? n.value : n.textContent || '').length > 0).catch(() => true);
     if (!has) return;
@@ -997,7 +997,10 @@ async function summarize(page) {
   }
 }
 async function summarizeOnce(page) {
-  return page.evaluate(() => {
+  return page.evaluate(`(${summaryInPage})(${secretfield.isSecret})`);
+}
+// Runs IN THE PAGE. `secret` is secretfield.isSecret, sent along with it.
+function summaryInPage(secret) {
     const txt = (s) => (s || '').replace(/\s+/g, ' ').trim().slice(0, 60);
     const vis = (el) => {
       const r = el.getBoundingClientRect();
@@ -1007,7 +1010,7 @@ async function summarizeOnce(page) {
       .map((a) => ({ text: txt(a.innerText), href: a.href })).filter((x) => x.text);
     const buttons = [...document.querySelectorAll('button, input[type=submit], [role=button]')]
       .filter(vis).slice(0, 15)
-      .map((b) => txt(b.innerText || b.value)).filter(Boolean);
+      .map((b) => txt(b.innerText || (/^(button|submit|reset)$/i.test(b.type || '') ? b.value : ''))).filter(Boolean);
     // 🔴 contenteditable counts as an input. Rich composers — X, Slack, Notion, most
     //    comment boxes — are divs, so a list of input/textarea/select shows the page as
     //    having nowhere to type. Measured 2026-08-25: X's composer never appeared here,
@@ -1026,14 +1029,16 @@ async function summarizeOnce(page) {
       .map((i) => {
         const isEditable = i.isContentEditable;
         const val = isEditable ? (i.innerText || '') : (i.value || '');
+        // 🔴 A secret field says whether it is filled — not what with, nor how long it is.
+        const hold = secret(i) ? { value: val ? '(filled)' : '', secret: true }
+          : { value: val.length > 80 ? `${val.slice(0, 80)}…` : val, length: val.length };
         return {
           tag: isEditable ? 'editable' : i.tagName.toLowerCase(),
           type: i.type || '', name: i.name || '',
           id: i.id || '',
           placeholder: i.placeholder || i.getAttribute('aria-label')
             || i.getAttribute('data-testid') || '',
-          value: val.length > 80 ? `${val.slice(0, 80)}…` : val,
-          length: val.length,
+          ...hold,
         };
       })
       .filter((x) => x.name || x.id || x.placeholder || x.tag === 'editable');
@@ -1093,7 +1098,6 @@ async function summarizeOnce(page) {
       inputs,
       media,
     };
-  });
 }
 
 // accounts.json — site↔account mapping. Read on every request (the file is small,
@@ -1252,6 +1256,7 @@ const BUILD = (() => {
 // eslint-disable-next-line global-require
 const { RawCDP } = require('./rawcdp');
 const evalguard = require('./evalguard');
+const secretfield = require('./secretfield');
 const pace = require('./pace');
 const upload = require('./upload');
 const fingerprint = require('./fingerprint');
@@ -1434,7 +1439,7 @@ async function actViaRawCDP(cmd, tab) {
     if (cmd.eval && rawHalted) done.push('eval not run — the page needs a person');
     if (cmd.eval && !rawHalted) {
       acted.add(cmd);
-      result.result = await raw.evaluate(cmd.eval);
+      result.result = await secretfield.guarded(() => raw.evaluate(secretfield.VALUES), () => raw.evaluate(cmd.eval));
       done.push('eval');
       rawHalted = await rawChallenge(true);          // it may have pressed a submit
       if (rawHalted) rawHalt(rawHalted);
@@ -1517,7 +1522,7 @@ async function actViaRawCDP(cmd, tab) {
         var links=[].slice.call(document.querySelectorAll('a[href]')).slice(0,20)
           .map(function(a){return {text:(a.innerText||'').trim().slice(0,60),href:a.href}}).filter(function(x){return x.text});
         var buttons=[].slice.call(document.querySelectorAll('button,[role=button],input[type=submit]')).slice(0,15)
-          .map(function(b){return (b.innerText||b.value||'').trim().slice(0,40)}).filter(Boolean);
+          .map(function(b){return (b.innerText||(/^(button|submit|reset)$/i.test(b.type||'')?b.value:'')||'').trim().slice(0,40)}).filter(Boolean);
         return {url:location.href,title:document.title,text:txt,links:links,buttons:buttons};
       })()`);
     }
@@ -1572,7 +1577,7 @@ async function fillLogin(page, origin, entry, { confirmSubmit = false, onInput }
         autocomplete: (el.getAttribute('autocomplete') || '').toLowerCase(),
         placeholder: (el.placeholder || '').toLowerCase(),
         ariaLabel: (el.getAttribute('aria-label') || '').toLowerCase(),
-        text: (el.innerText || el.value || '').slice(0, 40),
+        text: (el.innerText || (/^(button|submit|reset)$/i.test(el.type || '') ? el.value : '') || '').slice(0, 40),
         visible,
       });
       el.setAttribute('data-wb-ref', out[out.length - 1].ref);
@@ -2210,7 +2215,8 @@ async function act(cmd) {
         el.evaluate((n) => {
           const label = n.getAttribute('aria-label') || n.getAttribute('data-testid')
             || n.getAttribute('placeholder') || n.getAttribute('name') || '';
-          const text = (n.innerText || n.value || '').trim().slice(0, 40);
+          // 🔴 A button's own words only: an input's value may be a password.
+          const text = (/^(input|textarea|select)$/i.test(n.tagName) ? (/^(button|submit|reset)$/i.test(n.type || '') ? n.value : '') : n.innerText || '').trim().slice(0, 40);
           return `${n.tagName.toLowerCase()}${label ? ` [${label}]` : ''}${text ? ` "${text}"` : ''}`;
         }),
         new Promise((res) => { setTimeout(() => res(null), 2000); }),
@@ -2300,14 +2306,14 @@ async function act(cmd) {
   if (cmd.eval && !halted) {
     acted.add(cmd);                                 // idem: eval can press anything
     try {
-      const out = await page.evaluate((src) => {
+      const out = await secretfield.guarded(() => secretfield.valuesOf(page), () => page.evaluate((src) => {
         // eslint-disable-next-line no-new-func
         const v = (0, eval)(src);
         // Non-serializable values such as DOM nodes fall back to a string
         try { JSON.stringify(v); return v; } catch { return String(v); }
         // 🔵 false = the page's own world: `wb eval` is documented as typing into the console, so
         //    it must see the page's variables. Everything else runs isolated.
-      }, cmd.eval, undefined, false);
+      }, cmd.eval, undefined, false));
       evalResult = out;
       done.push('eval');
     } catch (e) {
@@ -2349,7 +2355,8 @@ async function act(cmd) {
     const take = (arr, n) => (rx ? arr.filter((x) => rx.test(JSON.stringify(x))) : arr)
       .slice(-(n || 50));
     if (cmd.console || cmd.errors) {
-      const R = await readConsole(page);
+      // 🔴 An eval can log what it read: the same values are hidden here.
+      const R = secretfield.hide(await readConsole(page), await secretfield.valuesOf(page));
       if (cmd.console) result.console = take(R.console, cmd.limit);
       if (cmd.errors) result.errors = take(R.errors, cmd.limit);
     }

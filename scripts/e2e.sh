@@ -286,6 +286,10 @@ node -e '
     // Every tab asks for /favicon.ico. Left to the open-ended route below, each one holds a
     // connection forever, and at Chrome six per host later gotos stall until they time out.
     if (req.url === "/favicon.ico") { res.writeHead(404); res.end(); return; }
+    if (req.url === "/secrets") { res.writeHead(200, {"Content-Type": "text/html; charset=utf-8"});
+      res.end("<title>Secrets</title><form onsubmit=\"return false\"><input id=u value=someone><input id=p type=password value=PW_LEAK_1><input id=shownpw name=passwd type=text value=PW_LEAK_2>"
+        + "<input id=o autocomplete=one-time-code value=PW_LEAK_3><input id=c name=x autocomplete=cc-number value=PW_LEAK_4><input id=empty type=password>"
+        + "<div id=h></div><iframe srcdoc=\"<input type=password value=PW_LEAK_5>\"></iframe><script>h.attachShadow({mode:\"open\"}).innerHTML=\"<input type=password value=PW_LEAK_6>\"</script></form>"); return; }
     if (req.url === "/away") { res.writeHead(302, {Location: "http://localhost:" + req.socket.localPort + "/elsewhere"}); res.end(); return; }
     if (req.url === "/elsewhere") { res.writeHead(200, {"Content-Type": "text/html"}); res.end("<title>Elsewhere</title><p>moved</p>"); return; }
     if (req.url === "/404") {
@@ -379,6 +383,21 @@ check "and the error names the tab and the fix"          "$E" \
 # 🔵 A redirect to another origin is an arrival (http → https, a login on another host).
 R=$(act "{\"goto\":\"http://127.0.0.1:$PORT_SLOW/away\",\"read\":true}")
 check "a goto redirected to another origin succeeds"       "$R"            "d['page']['title'] == 'Elsewhere' and not d.get('error')"
+
+# 🔴 What a password field holds never leaves the page (Chrome fills saved logins in by itself).
+R=$(act "{\"goto\":\"http://127.0.0.1:$PORT_SLOW/secrets\",\"read\":true}")
+check "go and read do not show what secret fields hold"    "$R"            "'PW_LEAK' not in json.dumps(d) and d['page']['title'] == 'Secrets'"
+check "they say filled or empty, and no length"            "$R"            "[(i['value'], 'length' in i) for i in d['page']['inputs'] if i['id'] in ('p','shownpw','o','c','empty')] == [('(filled)', False)]*4 + [('', False)]"
+check "and an ordinary field is still shown"               "$R"            "[i['value'] for i in d['page']['inputs'] if i['id'] == 'u'] == ['someone']"
+for sel in '#p' '#shownpw' '#o'; do
+  check "clicking $sel does not show it"                   "$(act "{\"click\":\"$sel\"}")" "'PW_LEAK' not in json.dumps(d) and not d.get('error')"
+done
+R=$(act '{"eval":"[...document.querySelectorAll(\"input\")].map(i=>i.value).concat(frames[0].document.querySelector(\"input\").value, h.shadowRoot.querySelector(\"input\").value)"}')
+check "eval does not either (frames and shadow roots too)" "$R"            "'PW_LEAK' not in json.dumps(d) and 'someone' in d['result'] and d['result'].count('(hidden)') == 6"
+R=$(act '{"eval":"throw new Error(p.value)"}')
+check "nor in an error"                                    "$R"            "'PW_LEAK' not in json.dumps(d)"
+act '{"eval":"console.log(p.value)"}' >/dev/null
+check "nor in the console"                                 "$(act '{"console":true}')" "'PW_LEAK' not in json.dumps(d) and 'console' in d"
 
 # 🔴 goto to a page that returns 4xx must NOT crash and must surface the status. This goto has
 #    a real response object (resp), which is the branch a TDZ used to blow up on — external
