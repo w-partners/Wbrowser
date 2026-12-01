@@ -322,7 +322,7 @@ window, and they persist there from then on.
 ./wb tabs                  numbered tab list — and who is driving each one
 ./wb take <#>              hand a tab you are on to the agent
 ./wb release               take that tab back
-./wb close                 close only the tabs you opened
+./wb close                 close your tab (--kept: also one the user asked to keep)
 ./wb status                is everything up? which profile?
 ./wb show                  bring the browser window to the front
 ```
@@ -467,34 +467,37 @@ working directory (`.../AGENT/<name>`); when that yields nothing — running fro
 repo root, for instance — it falls back to `agent@<user>` rather than an empty name.
 An unnamed agent's tabs would look exactly like yours in `wb tabs`. Set it explicitly with `WIN_AGENT=<name>`.
 
-### Several agents, several tabs, at once
+### One agent, one tab
 
-Each agent drives **its own tab**, keyed by `<agent>::<tab>`:
+Each agent drives **one tab of its own**. Running another command reuses it; opening another closes
+the one before. When the work is done the tab goes: `--close` on the last command, or `wb close`. A tab
+left unused for 5 minutes is closed anyway (60 when text is typed and not sent, or a person is needed).
+Tabs you opened yourself, and ones you handed over, are never closed.
 
 ```bash
-./wb go https://example.com                 # this agent's 'main' tab
-WIN_AGENT=other ./wb go https://news.site   # a different agent, its own tab
+./wb go https://example.com                          # this agent's tab
+./wb read --close                                    # the last command: the tab closes after it
+./wb go https://example.com --keep "leave this open" # stays, because the user asked — in their words
 ```
 
+### Every agent its own browser
+
+Where several agents work on one machine, put this in `~/.wbrowser/policy.json`:
+
+```json
+{ "ownBrowser": true }
 ```
-./wb tabs
-  #  driven by               title
-  1  — (yours)               your own tab, untouched
-  2  wbrowser-primary::main  [wbrowser-primary] Example Domain
-  3  other::main             [other] News
-```
 
-Running another command as the same agent **reuses that tab** rather than opening a
-second one, so an agent keeps working in one place instead of scattering pages behind
-you. Agents never share a tab, so two working at once do not tangle — and neither
-touches the tabs you opened yourself.
+Each agent then gets its own browser and profile, made the first time and reused every time, with
+logins of its own that a person signs into once. The shared browser (browser 1) and other agents'
+browsers are refused by the engine, whichever way the command comes in. One command may use another
+browser with `--asked "<what the user said>"`, which is written to `~/.wbrowser/asked.log`. A browser
+nobody used for 30 minutes (`browserIdleMin`) is closed and started again when needed.
 
-🔵 `main` is currently the only tab an agent drives directly; the `<agent>::<tab>`
-key already supports more, and `./wb take <#> [tab-name]` uses it when you hand over
-a second page. Driving several named tabs per agent from the CLI is not wired up yet.
+🔴 Two limits: the engine goes by the agent name a command carries, and it cannot see a program that
+talks to Chrome's debugging port directly.
 
-🔵 If the engine restarts it re-adopts its tabs by asking the pages who owns them,
-so work in progress is not abandoned in a tab nobody is watching.
+🔵 If the engine restarts it finds its tabs again in its own record.
 
 ---
 

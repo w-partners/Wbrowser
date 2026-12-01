@@ -95,7 +95,7 @@ def profile_of(cdp):
         body = json.dumps({"tab": "_whoami", "newtab": True,
                            "goto": "chrome://version", "wait": 600, "read": True}).encode()
         req = urllib.request.Request(engine + "/act", data=body,
-                                     headers={"Content-Type": "application/json"})
+                                     headers={"Content-Type": "application/json", "X-Wb-Agent": os.environ.get("WB_AGENT", ""), **({"X-Wb-Asked": os.environ["WB_ASKED"]} if os.environ.get("WB_ASKED") else {})})
         page = (json.load(urllib.request.urlopen(req, timeout=25)).get("page") or {})
         text = page.get("text", "")
     except Exception:
@@ -179,7 +179,8 @@ def live_cookie_count():
     """
     engine = os.environ.get("WBROWSER_ENGINE", "http://127.0.0.1:7981")
     try:
-        with urllib.request.urlopen(engine + "/logins", timeout=20) as r:
+        req = urllib.request.Request(engine + "/logins", headers={"X-Wb-Agent": os.environ.get("WB_AGENT", ""), **({"X-Wb-Asked": os.environ["WB_ASKED"]} if os.environ.get("WB_ASKED") else {})})
+        with urllib.request.urlopen(req, timeout=20) as r:
             d = json.loads(r.read().decode("utf-8"))
     except Exception:
         return None, None

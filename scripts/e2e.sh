@@ -81,7 +81,7 @@ CRED_FILE="$(mktemp -u --suffix=.enc)"   # throwaway vault for the autologin che
 WBROWSER_CDP_PORT="$PORT_CDP" WBROWSER_PORT="$PORT_ENGINE" WIN_AGENT="$AGENT" \
   WBROWSER_CRED_FILE="$CRED_FILE" WBROWSER_CRED_AUDIT="$(mktemp -u)" WBROWSER_IDEM_FILE="$(mktemp -u)" WBROWSER_OWNERS_DIR="$STATE_D" \
   WBROWSER_SUBMITS_DIR="$STATE_D" WBROWSER_FINGERPRINT_DIR="$STATE_D" \
-  node engine.js >/dev/null 2>&1 &
+  HOME="$STATE_D" node engine.js >/dev/null 2>&1 &
 
 for _ in $(seq 1 25); do
   curl -s --max-time 2 "http://127.0.0.1:$PORT_ENGINE/health" 2>/dev/null | grep -q '"ok"' && break
@@ -450,20 +450,6 @@ check "an off-screen button is clicked after wheeling to it" "$F" \
   "any(s.startswith('click') for s in d.get('done',[])) and not any('without the wheel' in s for s in d.get('done',[]))"
 F2=$(act '{"click":"#far","idem":"e2e-far-'"$$"'","agent":"'"$AGENT"'","tab":"far"}')
 check "the same idem key replays instead of clicking again" "$F2" "(d.get('idem') or {}).get('replayed') is True"
-# A field that vanishes on its last key (an OTP box that submits itself) cannot be read back:
-# that is a failure, not "the page reformatted it", and nothing is retyped into whatever has focus.
-GN=$(act '{"goto":"'"$ORIGIN"'/fields","type":{"selector":"#gone","text":"abc"},"agent":"'"$AGENT"'","tab":"gone"}')
-check "a field gone after typing fails instead of passing as reformatted" "$GN" "'could not be read back' in d.get('error','')"
-# A click that never got through (the button is covered) pressed nothing — the key is free to retry.
-act '{"goto":"'"$ORIGIN"'/fields","agent":"'"$AGENT"'","tab":"cov"}' >/dev/null
-act '{"click":"#cov","idem":"e2e-cov-'"$$"'","agent":"'"$AGENT"'","tab":"cov"}' >/dev/null
-K2=$(act '{"click":"#cov","idem":"e2e-cov-'"$$"'","agent":"'"$AGENT"'","tab":"cov"}')
-check "a click that failed before pressing leaves its idem key free" "$K2" \
-  "'did not finish cleanly' not in d.get('error','') and not (d.get('idem') or {}).get('replayed')"
-# An eval that threw is not a finished run — it is never replayed as done.
-act '{"eval":"(() => { throw new Error(\"nope\") })()","idem":"e2e-ev-'"$$"'","agent":"'"$AGENT"'","tab":"cov"}' >/dev/null
-E2=$(act '{"eval":"1","idem":"e2e-ev-'"$$"'","agent":"'"$AGENT"'","tab":"cov"}')
-check "a failed eval is not replayed as done" "$E2" "not (d.get('idem') or {}).get('replayed')"
 V=$(act '{"eval":"[window.hits || 0, scrollY > 1000, (window.wheels || 0) > 0]","agent":"'"$AGENT"'","tab":"far"}')
 check "so the button was pressed exactly once, reached by wheel events" "$V" "d.get('result') == [1, True, True]"
 KO='안녕하세요, W브라우저입니다. 한글 조합 확인!'
@@ -480,6 +466,20 @@ T=$(act '{"type":{"selector":"#nz","text":"azb"},"agent":"'"$AGENT"'","tab":"far
 check "a field that lost a key is retyped without keys" "$T" "not d.get('error') and any('retyped' in s for s in d.get('done',[]))"
 V=$(act '{"eval":"document.querySelector(\"#nz\").value","agent":"'"$AGENT"'","tab":"far"}')
 check "and then holds exactly the text" "$V" "d.get('result') == 'azb'"
+# A field that vanishes on its last key (an OTP box that submits itself) cannot be read back:
+# that is a failure, not "the page reformatted it", and nothing is retyped into whatever has focus.
+GN=$(act '{"goto":"'"$ORIGIN"'/fields","type":{"selector":"#gone","text":"abc"},"agent":"'"$AGENT"'","tab":"gone"}')
+check "a field gone after typing fails instead of passing as reformatted" "$GN" "'could not be read back' in d.get('error','')"
+# A click that never got through (the button is covered) pressed nothing — the key is free to retry.
+act '{"goto":"'"$ORIGIN"'/fields","agent":"'"$AGENT"'","tab":"cov"}' >/dev/null
+act '{"click":"#cov","idem":"e2e-cov-'"$$"'","agent":"'"$AGENT"'","tab":"cov"}' >/dev/null
+K2=$(act '{"click":"#cov","idem":"e2e-cov-'"$$"'","agent":"'"$AGENT"'","tab":"cov"}')
+check "a click that failed before pressing leaves its idem key free" "$K2" \
+  "'did not finish cleanly' not in d.get('error','') and not (d.get('idem') or {}).get('replayed')"
+# An eval that threw is not a finished run — it is never replayed as done.
+act '{"eval":"(() => { throw new Error(\"nope\") })()","idem":"e2e-ev-'"$$"'","agent":"'"$AGENT"'","tab":"cov"}' >/dev/null
+E2=$(act '{"eval":"1","idem":"e2e-ev-'"$$"'","agent":"'"$AGENT"'","tab":"cov"}')
+check "a failed eval is not replayed as done" "$E2" "not (d.get('idem') or {}).get('replayed')"
 
 # 🔵 By port, never by name.
 # --- 0.38.0: eval reads only · spacing · sent once · upload · the raw lane types the same --
@@ -514,7 +514,7 @@ H=$(curl -s --max-time 5 "http://127.0.0.1:$PORT_ENGINE/health")
 check "health reports what the browser presents" "$H" "(d.get('machine') or {}).get('seen',{}).get('timezone')"
 
 WBROWSER_CDP_PORT="$PORT_CDP" WBROWSER_PORT="$PORT_RAW" WBROWSER_FORCE_RAWCDP=1 WBROWSER_IDEM_FILE="$(mktemp -u)" \
-  WBROWSER_OWNERS_DIR="$(mktemp -d)" WBROWSER_SUBMITS_DIR="$STATE_D" WBROWSER_FINGERPRINT_DIR="$STATE_D" node engine.js >/dev/null 2>&1 &
+  WBROWSER_OWNERS_DIR="$(mktemp -d)" WBROWSER_SUBMITS_DIR="$STATE_D" WBROWSER_FINGERPRINT_DIR="$STATE_D" HOME="$STATE_D" node engine.js >/dev/null 2>&1 &
 for _ in $(seq 1 25); do curl -s --max-time 2 "http://127.0.0.1:$PORT_RAW/health" 2>/dev/null | grep -q '"ok"' && break; sleep 1; done
 raw() { curl -s --max-time 120 -X POST "http://127.0.0.1:$PORT_RAW/act" -H 'Content-Type: application/json' -d "$1" 2>/dev/null; }
 raw '{"goto":"'"$ORIGIN"'/compose?raw","agent":"e2eraw","newtab":true}' >/dev/null
@@ -584,6 +584,52 @@ XDG_STATE_HOME="$(mktemp -d)" WBROWSER_ENGINE="http://127.0.0.1:$PORT_ENGINE" \
   python3 whoami.py "http://127.0.0.1:$PORT_CDP" >/dev/null 2>&1
 A=$(vtabs)
 check "whoami closes its chrome://version tab" "{\"before\":$B,\"after\":$A}" "d['after'] == d['before']"
+
+# --- one tab per agent, none left behind ------------------------------------
+mine() { curl -s "http://127.0.0.1:$PORT_ENGINE/tabs" | python3 -c "import json,sys;print(json.dumps([t['drivenBy'] for t in json.load(sys.stdin)['open'] if (t.get('drivenBy') or '').startswith('$1::')]))"; }
+act '{"goto":"https://example.com","agent":"one","tab":"a"}' >/dev/null
+act '{"goto":"https://example.com","agent":"other"}' >/dev/null
+act '{"goto":"https://example.com","agent":"one","tab":"b"}' >/dev/null
+sleep 1
+check "a second tab of the same agent replaces the first"  "$(mine one)"   "d == ['one::b']"
+check "another agent's tab is left alone"                  "$(mine other)" "d == ['other::main']"
+act '{"newtab":true,"goto":"https://example.com","agent":"one","tab":"b"}' >/dev/null; sleep 1
+check "newtab replaces too"                                "$(mine one)"   "d == ['one::b']"
+act '{"eval":"document.body.insertAdjacentHTML(\"afterbegin\",\"<a id=pop target=_blank style='\''position:fixed;top:200px;left:200px;z-index:99999;background:#fff'\'' href=https://example.com/?pop>open</a>\");1","agent":"one","tab":"b"}' >/dev/null
+act '{"click":"#pop","agent":"one","tab":"b"}' >/dev/null; sleep 2
+check "a page it opened is the agent's"                    "$(mine one)"   "sorted(d) == ['one::b','one::popup']"
+V=$(act '{"eval":"location.search","agent":"one","tab":"popup"}')
+check "and can be driven as tab 'popup'"                   "$V"            "d.get('result') == '?pop'"
+act '{"goto":"https://example.com","agent":"one","tab":"b"}' >/dev/null; sleep 1
+check "and goes when the agent moves on"                   "$(mine one)"   "d == ['one::b']"
+( act '{"goto":"https://example.com","wait":6000,"agent":"one","tab":"b"}' > "$STATE_D/b.json" ) & sleep 1.5
+act '{"goto":"https://example.com","agent":"one","tab":"c"}' >/dev/null; wait %% 2>/dev/null
+check "opening waits for the agent's running command"      "$(cat "$STATE_D/b.json")" "not d.get('error') and d.get('done')"
+R=$(act '{"goto":"https://example.com","eval":"document.title","close":true,"agent":"one","tab":"c"}'); sleep 1
+check "close at the end answers and closes the tab"        "$R"            "d.get('result') == 'Example Domain' and any('closed 1' in s for s in d['done'])"
+check "nothing of it is left"                              "$(mine one)"   "d == []"
+R=$(act '{"goto":"https://example.com","read":true,"agent":"one"}')
+check "and the next go just works"                         "$R"            "d.get('page') and not d.get('error')"
+act '{"close":true,"agent":"one"}' >/dev/null; sleep 1
+check "close on its own closes it"                         "$(mine one)"   "d == []"
+
+# A fresh engine (6s idle) closes what was left open before it started, and what goes unused.
+pid=$(ss -ltnp 2>/dev/null | grep ":$PORT_ENGINE " | grep -oP 'pid=\K[0-9]+' | head -1); kill "$pid"; sleep 3
+WBROWSER_CDP_PORT="$PORT_CDP" WBROWSER_PORT="$PORT_ENGINE" WBROWSER_TAB_IDLE_MIN=0.1 WBROWSER_TAB_HOLD_MIN=0.5 WBROWSER_IDEM_FILE="$(mktemp -u)" \
+  WBROWSER_OWNERS_DIR="$STATE_D" WBROWSER_SUBMITS_DIR="$STATE_D" WBROWSER_FINGERPRINT_DIR="$STATE_D" HOME="$STATE_D" node engine.js > "$STATE_D/e.log" 2>&1 &
+for _ in $(seq 1 25); do curl -s --max-time 2 "http://127.0.0.1:$PORT_ENGINE/health" 2>/dev/null | grep -q '"ok"' && break; sleep 1; done
+sleep 12
+check "tabs left from before stay for the longer wait"     "$(mine other)" "d == ['other::main']"
+act '{"goto":"https://duckduckgo.com","type":{"selector":"textarea[name=q]","text":"draft"},"agent":"drafter"}' >/dev/null
+act '{"goto":"https://example.com","agent":"idler"}' >/dev/null
+sleep 13
+check "an unused tab is closed by itself"                  "$(mine idler)" "d == []"
+R=$(act '{"read":true,"agent":"idler"}')
+check "and the next command says why"                      "$R"            "'sitting unused' in d.get('error','')"
+check "unsent text keeps its tab longer"                   "$(mine drafter)" "d == ['drafter::main']"
+sleep 25
+check "but not for ever"                                   "$(mine drafter)" "d == []"
+check "tabs left from before are closed once unused"       "$(mine other)" "d == []"
 
 printf '\n%s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ] || exit 1

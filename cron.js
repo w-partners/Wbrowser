@@ -46,9 +46,10 @@ const path = require('path');
 const http = require('http');
 const { classify } = require('./sensitiveaction');
 
-const ENGINE = process.env.WBROWSER_ENGINE || 'http://127.0.0.1:7981';
+let ENGINE = process.env.WBROWSER_ENGINE || 'http://127.0.0.1:7981';
 const JOBS_DIR = process.env.WBROWSER_JOBS || path.join(__dirname, 'jobs');
 const AGENT = process.env.WBROWSER_AGENT || 'cron';
+const ownbrowser = require('./ownbrowser');
 const RUNS_FILE = process.env.WBROWSER_CRON_RUNS || path.join(require('os').homedir(), '.wbrowser', 'cron-runs.json');
 const rand = (a, b) => a + Math.random() * (b - a);
 const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
@@ -235,7 +236,19 @@ function riskyReason(step) {
 // 🔴 A run counts toward dailyMax once a step has gone through. One stopped at its first step
 //    (a captcha, an error) did nothing on the site, so the person who fixes it can run it again.
 async function runJob(job, opts = {}) {
+  // Where each agent has its own browser, so do the jobs.
+  if (!opts.dryRun && !process.env.WBROWSER_ENGINE) {
+    try { ENGINE = (ownbrowser.engineFor(AGENT) || { engine: ENGINE }).engine; } catch (e) {
+      console.error(`  ❌ ${job.name}: this browser could not be started: ${e.message.split('\n')[0]}`);
+      return { ok: false, why: 'browser not started' };
+    }
+  }
   const out = await runSteps(job, opts);
+  // The job is over: its tab goes. Left open only when a person has to finish something in it.
+  if (!opts.dryRun && !out.skipped && !out.reconnect && !out.needsPerson) {
+    const c = await post('/act', { agent: AGENT, close: true }).catch((e) => ({ error: e.message }));
+    if (c.error || c.notClosed) console.error(`  🟡 tab not closed: ${c.error || c.notClosed} (the engine closes it once it sits unused)`);
+  }
   if (!opts.dryRun && job.dailyMax && !out.skipped && (out.ok || out.acted)) countRun(job.name);
   return out;
 }
@@ -258,6 +271,7 @@ async function runSteps(job, { dryRun = false } = {}) {
   // 🔴 Once an input step has been sent the site may have changed, however the step ended
   //    (an error after its click, a 422 on its typing, no reply) — that run counts.
   let acted = false;
+  let needsPerson = false;   // a login was filled in and wants a person to confirm
   for (let i = 0; i < job.steps.length; i += 1) {
     const step = job.steps[i];
     const inputStep = ['click', 'type', 'press', 'upload', 'eval', 'googleLogin'].some((k) => step[k] != null);
@@ -295,6 +309,7 @@ async function runSteps(job, { dryRun = false } = {}) {
         acted = acted || (r.done || []).some((s) => (/^(click|type|press|upload|google-login) /.test(s) || s === 'eval' || s === 'eval(failed)'));
         return { ok: false, why: `needs a person: ${c.reason}`, reconnect: true, acted, stopped: i + 1, results };
       }
+      if (r.autologin && r.autologin.needsConfirm) needsPerson = true;
       // Drop the base64 screenshot from the result — it would make logs several MB
       const { screenshot_b64: shot, ...rest } = r;
       if (shot) rest.screenshot = `(${Math.round(shot.length * 0.75 / 1024)}KB)`;
@@ -315,10 +330,10 @@ async function runSteps(job, { dryRun = false } = {}) {
   const v = dryRun ? null : await verifyOutside(job);
   if (v && v !== 'ok') {
     console.error(`  ❌ ${v} (${secs}s)`);
-    return { ok: false, why: v, acted, results };
+    return { ok: false, why: v, acted, results, needsPerson };
   }
   console.log(`  done (${secs}s)${v ? ' · checked from outside' : ''}`);
-  return { ok: true, results };
+  return { ok: true, results, needsPerson };
 }
 
 // ---------------------------------------------------------------- commands

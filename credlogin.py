@@ -29,7 +29,7 @@ def post(path, body):
     """POST json to the engine. Returns (status, parsed-json-or-None)."""
     data = json.dumps(body).encode("utf-8")
     req = urllib.request.Request(
-        ENGINE + path, data=data, headers={"Content-Type": "application/json"}, method="POST")
+        ENGINE + path, data=data, headers={"Content-Type": "application/json", "X-Wb-Agent": os.environ.get("WB_AGENT", ""), **({"X-Wb-Asked": os.environ["WB_ASKED"]} if os.environ.get("WB_ASKED") else {})}, method="POST")
     try:
         with urllib.request.urlopen(req, timeout=60) as r:
             return r.status, json.loads(r.read() or b"{}")

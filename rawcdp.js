@@ -18,11 +18,13 @@ const owners = require('./owners');
 
 function getJSON(url) {
   return new Promise((resolve, reject) => {
-    http.get(url, (r) => {
+    // Bounded: a Chrome that accepts the connection and never answers must not hold a command for ever.
+    const q = http.get(url, (r) => {
       let b = '';
       r.on('data', (c) => { b += c; });
       r.on('end', () => { try { resolve(JSON.parse(b)); } catch (e) { reject(e); } });
     }).on('error', reject);
+    q.setTimeout(15000, () => q.destroy(new Error(`Chrome did not answer ${url} within 15s`)));
   });
 }
 
@@ -43,10 +45,11 @@ async function getBrowserWs(cdpBase) {
 //    error we are about to throw.
 function closeTarget(cdpBase, id) {
   return new Promise((resolve) => {
-    http.get(`${cdpBase}/json/close/${id}`, (r) => {
+    const q = http.get(`${cdpBase}/json/close/${id}`, (r) => {
       r.on('data', () => {});
-      r.on('end', () => resolve(true));
+      r.on('end', () => resolve(r.statusCode === 200));
     }).on('error', () => resolve(false));
+    q.setTimeout(15000, () => { q.destroy(); resolve(false); });
   });
 }
 
@@ -59,7 +62,7 @@ function closeTarget(cdpBase, id) {
 //   no match     → every page (an unnamed caller has no identity to protect).
 // 🔵 Ownership is owners.js (by target id), not anything the page shows or can rewrite.
 function chooseCandidates(pages, match, ownedIds = []) {
-  if (!match) return pages;
+  if (match == null) return pages;
   const stamped = pages.filter((t) => ownedIds.includes(t.id));
   if (!stamped.length) {
     // 🔴 Do NOT suggest "open a tab with go" here. On this fallback lane `go` routes through
@@ -128,7 +131,7 @@ class RawCDP {
     const list = await getJSON(`${this.cdpBase}/json/list`);
     const pages = (Array.isArray(list) ? list : []).filter((t) => t.type === 'page');
     if (!pages.length) throw new Error('rawcdp: no page target to attach to');
-    const ordered = chooseCandidates(pages, match, match ? owners.idsOf(this.cdpBase, match) : []);
+    const ordered = chooseCandidates(pages, match, match == null ? [] : owners.idsOf(this.cdpBase, match));
     let lastErr = null;
     const dead = [];
     for (const t of ordered) {
@@ -470,8 +473,12 @@ async function capOpened(cdpBase, opened, max) {
     if (!live.has(opened[i])) opened.splice(i, 1);
   }
   const closed = [];
+  const recorded = owners.load(cdpBase);
+  // Tabs on record are closed by the one-tab rule; only strays are capped, so no agent's work is.
   while (opened.length >= max) {
-    const id = opened.shift();
+    const i = opened.findIndex((x) => !recorded[x]);
+    if (i < 0) break;
+    const [id] = opened.splice(i, 1);
     if (await closeTarget(cdpBase, id)) closed.push(id);
   }
   return closed;

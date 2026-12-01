@@ -185,7 +185,13 @@ function stateDir() {
 let ambiguity = null;
 
 function profileDir() {
-  if (process.env.WBROWSER_PROFILE_DIR) return process.env.WBROWSER_PROFILE_DIR;
+  if (process.env.WBROWSER_PROFILE_DIR) {
+    const d = process.env.WBROWSER_PROFILE_DIR;
+    // 🔴 The Windows Chrome reads "/home/me/x" as "\\home\\me\\x" on whatever drive it was started
+    //    from, so the same browser could come up on another, empty profile. Say the drive: the one
+    //    it has been landing on.
+    return WSL && CHROME_IS_WINDOWS && d.startsWith('/') && !d.startsWith('/mnt/') ? `${CHROME.slice(0, 6)}${d}` : d;
+  }
   if (WSL && CHROME_IS_WINDOWS) {
     const h = windowsHomeFromWSL();
     if (h && h.ambiguous) { ambiguity = h; return null; }

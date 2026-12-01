@@ -324,44 +324,20 @@ wb close     # close only the tabs you opened
 you never pull the window to the front. `wb tabs` shows who drives each
 tab; nothing is written into the page.
 
-🔵 The engine caps how many tabs agents leave open: when it opens a new one it first
-closes any agent tab that went blank, and if more than 8 agent tabs are alive it closes
-the oldest. So a long session no longer climbs to 30-40 tabs. Only tabs an agent opened
-are touched — a tab you opened by hand, or a login tab, is never counted or closed.
+🔴 **One tab. Close it when the work is done.** Opening another tab closes yours; a command in a second
+tab waits for the first. Put `--close` on your last command (or run `wb close`). Unused for 5 minutes
+it is closed for you (60 when text is typed and not sent, or a person is needed), and the next command says
+so — send `go` again. Tabs a person opened or handed over are never touched.
+Only when the user asked for a tab to stay: `wb --keep "<what they said>" go <url>`; `wb close --kept` ends it.
 
 🔴 The flip side, and be honest about it if asked: **moving the mouse does not pause
 you.** You are not yielding the tab, you simply never shared one.
 
-### One agent, two tabs — as tabs or as side-by-side windows
+### Tab names
 
-Name your tabs and drive both from the one connection:
-
-```bash
-wb go https://A --tab left            # a tab named 'left'
-wb go https://B --tab right           # another named 'right'
-wb --tab left read                    # later commands reach the same tab by name
-```
-
-🔴 **Use the SAME tab name on the `go` and on every later command for that page.** Tabs are
-keyed by `(agent, tab)`, so `go https://A` (no name → 'main') and a later `read --tab left`
-are **different tabs** — the `read` lands on a fresh, empty 'left' tab, not on A. Since 0.15.4
-that mismatch is refused with `no page for tab 'left' … send 'go' first` instead of silently
-returning about:blank (reported 2026-09-05); either name both, or name neither. When in doubt,
-put the whole sequence in one call — `wb go URL --tab left` then `wb --tab left read`, or bundle
-`go`+`read` together — so the page and the action share one tab.
-
-Add `--window` to split a tab off into its **own OS window** — same Chrome, same
-control (it is one CDP connection either way), just laid out separately so you can
-watch two pages at once:
-
-```bash
-wb go https://A --tab left  --window
-wb go https://B --tab right --window   # now two windows, still one agent driving both
-```
-
-🔵 `--window` changes the *layout*, not the control — splitting into windows never
-costs you the connection. It is not a second browser: for a genuinely separate Chrome
-(its own profile and logins) use a numbered browser (below).
+`--tab <name>` names your one tab (default `main`). 🔴 Use the SAME name on the `go` and on every later
+command for that page: a mismatch is refused with `no page for tab … send 'go' first`. A page your tab
+opens itself is `--tab popup`. To compare two pages, read one, then the other.
 
 ### Which agent you run as (and why `wb shot` sometimes saved the wrong tab)
 
@@ -546,7 +522,13 @@ wb -b work restart   # close its Chrome cleanly (cookies kept), start it again, 
 
 Tabs are numbered per browser in `wb -b <name> tabs`; that is how you point at one.
 
-🔵 No `-b` means browser 1 — the Chrome you were already logged into, unchanged. The
+🔴 **Where `~/.wbrowser/policy.json` has `ownBrowser: true`, leave out `-b`.** You then get your own browser,
+the same profile every time, started for you. Browser 1 and other agents' browsers are refused. It starts
+signed out: ask the person to sign in once, in that window; never copy logins in. Use another browser only
+when the user asked for it: `--asked "<what they said>"` (written to `~/.wbrowser/asked.log`). A 403 naming
+an owner means exactly that — do not try another name or port.
+
+🔵 Without that rule, no `-b` means browser 1 — the Chrome you were already logged into, unchanged. The
 number is fixed once assigned, so `[2-1]` today is `[2-1]` tomorrow.
 🔴 Each named browser starts empty. A person signs into it; agents never handle
 passwords.

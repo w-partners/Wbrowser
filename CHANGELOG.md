@@ -5,6 +5,27 @@ has the detail.
 
 ---
 
+## 0.39.0 — 2026-12-01
+
+- ⚠️ One tab per agent. Opening another closes the one before; a command in a second tab waits for the
+  first to finish. `--window` opens a window, it no longer keeps two.
+- ⚠️ Tabs do not outlive the work. `--close` on the last command (or `wb close`, `browser_close`) closes
+  the agent's tab; a cron job's tab goes when the job ends; a tab unused for 5 minutes is closed
+  (60 when text is typed and not sent, or a person is needed). Never mid-command, never a tab a person
+  opened or handed over, never another agent's. There is no switch to turn it off.
+- `--keep "<what the user said>"` leaves a tab open because the user asked. `wb close --kept` closes it.
+- New, off by default: the own-browser rule. With `{"ownBrowser": true}` in `~/.wbrowser/policy.json`
+  every agent drives its own browser — made and started the first time, the same profile ever after —
+  and is refused the shared one and everyone else's, by the engine, whether it comes through `wb`, MCP,
+  cron or HTTP. `--asked "<what the user said>"` lets one command through and writes it to
+  `~/.wbrowser/asked.log`. A browser nobody used for 30 minutes is closed and comes back when needed.
+- Nothing is copied from your own Chrome into a named browser any more (saved passwords were, on
+  native installs). On WSL its profile always lands on the same drive.
+- A page an agent's tab opens (popup, new tab) is the agent's, reachable as `--tab popup`.
+- Chrome's HTTP endpoints are asked with a time limit; a close Chrome refuses is no longer counted as done.
+- `/tabs`, `/windows` and the rest ask who you are too (headers `X-Wb-Agent`, `X-Wb-Asked`) where the rule is on.
+- The tab cap no longer closes another agent's tab.
+
 ## 0.38.1 — 2026-12-01
 
 - `setup.sh` prints only ASCII again (an arrow and a dash came out as `?` on a Korean Windows console).

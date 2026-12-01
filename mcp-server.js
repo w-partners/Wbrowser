@@ -33,9 +33,17 @@ const {
 const http = require('http');
 const crypto = require('crypto');
 
-const ENGINE = process.env.WBROWSER_ENGINE || 'http://127.0.0.1:7981';
+let ENGINE = process.env.WBROWSER_ENGINE || 'http://127.0.0.1:7981';
 // Agent name — records in the banner and journal which client is driving.
-const AGENT = process.env.WBROWSER_AGENT || 'mcp';
+let AGENT = process.env.WBROWSER_AGENT || 'mcp';
+// Where each agent has its own browser, use this one's (started if need be) — asked again after a
+// quiet minute, since an unused browser is closed.
+let asked = 0;
+function useOwn() {
+  if (process.env.WBROWSER_ENGINE || Date.now() - asked < 60000) { asked = asked && Date.now(); return; }
+  const o = require('./ownbrowser').engineFor(AGENT);
+  if (o) { ENGINE = o.engine; AGENT = o.agent; asked = Date.now(); }
+}
 
 // ---------------------------------------------------------------- engine calls
 
@@ -69,7 +77,7 @@ function get(path, timeoutMs = 30000) {
   return new Promise((resolve, reject) => {
     const u = new URL(ENGINE + path);
     const req = http.get({
-      hostname: u.hostname, port: u.port, path: u.pathname, timeout: timeoutMs,
+      hostname: u.hostname, port: u.port, path: u.pathname, timeout: timeoutMs, headers: { 'X-Wb-Agent': AGENT },
     }, (res) => {
       let buf = '';
       res.on('data', (d) => { buf += d; });
@@ -99,9 +107,15 @@ const TOOLS = [
         url: { type: 'string', description: 'the address to open' },
         tab: { type: 'string', description: 'tab name. defaults to main when omitted' },
         account: { type: 'string', description: 'account/profile hint (e.g. work@example.com, "Profile 1")' },
+        keep: { type: 'string', description: 'only when the user asked for this tab to stay open: what they said' },
       },
       required: ['url'],
     },
+  },
+  {
+    name: 'browser_close',
+    description: 'Closes the tab you opened. Call it when the task is done. You have one tab; opening another name closes the one before.',
+    inputSchema: { type: 'object', properties: {} },
   },
   {
     name: 'browser_read',
@@ -224,11 +238,12 @@ function textOut(obj) {
 }
 
 async function runTool(name, a) {
+  useOwn();
   const common = { tab: a.tab, account: a.account };
 
   switch (name) {
     case 'browser_open':
-      return textOut(await act({ ...common, goto: a.url, read: true }));
+      return textOut(await act({ ...common, goto: a.url, read: true, keep: a.keep }));
     case 'browser_read':
       return textOut(await act({ ...common, read: true }));
     case 'browser_click':
@@ -255,6 +270,8 @@ async function runTool(name, a) {
       }
       return { content: [{ type: 'image', data: r.screenshot_b64, mimeType: 'image/png' }] };
     }
+    case 'browser_close':
+      return textOut(await act({ close: true }));
     case 'browser_tabs':
       return textOut(await get('/tabs'));
     case 'browser_status': {

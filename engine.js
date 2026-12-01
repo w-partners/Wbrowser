@@ -36,6 +36,8 @@ const identity = require('./identity');
 const challenge = require('./challenge');
 const idem = require('./idem');
 const owners = require('./owners');
+const tablife = require('./tablife');
+const ownbrowser = require('./ownbrowser');
 
 // Transport for human.js on the playwright path. connectOverCDP pages have no fixed viewport
 // (viewportSize() is null), so ask the page.
@@ -813,6 +815,9 @@ async function getTab(name, accountHint, strict, agent, mustExist = false, _revi
       new Promise((res) => { setTimeout(() => res(false), KNOCK_MS); }),
     ]);
     if (alive) return existing;
+    // Closed a moment ago over HTTP and playwright is only now hearing of it: not a dead socket.
+    if (!existing.isClosed()) await new Promise((r) => { setTimeout(r, 300); });
+    if (existing.isClosed()) { tabs.delete(key); return getTab(name, accountHint, strict, agent, mustExist, _revived); }
     // 🔴 The knock did not answer. Two very different causes, and they want opposite responses:
     //      • a dead TAB (the renderer stopped) — drop it and open a fresh one (below).
     //      • a half-dead browser SOCKET — the knock hangs because the whole websocket is
@@ -902,11 +907,13 @@ async function getTab(name, accountHint, strict, agent, mustExist = false, _revi
       `no page for tab '${tabName}'${agent ? ` (agent '${agent}')` : ''} — this command does `
       + `not open a page, so there is nothing to act on. A tab exists only after a 'go' opened `
       + `it; opening a blank one and running on it would silently return nothing. Use the same `
-      + `tab name on your 'go' and this command, or send 'go' first.`);
+      + `tab name on your 'go' and this command, or send 'go' first.`
+      + tablife.closedNote(agent));
     err.status = 404;
     throw err;
   }
-  await reapAgentTabs(targetCtx);
+  const old = tablife.tabsOf(CDP, agent);
+  await reapAgentTabs(targetCtx, agent);
   // 🔵 The session is shared, so a new tab is already logged in — that was the real point
   //    of inheriting, and opening a tab keeps it. What is lost is only that the agent
   //    starts on about:blank instead of a page, which every caller follows with a goto.
@@ -917,14 +924,18 @@ async function getTab(name, accountHint, strict, agent, mustExist = false, _revi
   const page = recordOpened(await targetCtx.newPage());
   tabs.set(key, page);
   wireLogging(page);       // start recording console / errors / failed requests from here on
+  await recordOwner(page, agent, tabName);     // on record before the goto, which may fail
+  await closeOld(agent, old, key);   // one tab per agent — after opening, so Chrome never runs out of tabs
   return page;
 }
 
 // Close tabs that agents opened and no longer need. Two rules, both conservative:
 //   1. an agent tab that has gone to about:blank is dead — close it (this is exactly the
 //      abandoned-tab state a failed operation leaves behind).
-//   2. if more than MAX_AGENT_TABS agent tabs are still alive, close the oldest first
+//   2. if more than MAX_AGENT_TABS of them are still alive, close the oldest first
 //      (by permanent id — the lowest id is the oldest) until we are back under the cap.
+// 🔴 Only this agent's tabs and strays nobody is recorded for. Another agent's tab, one a person
+//    handed over, and one a person asked to keep are never touched here.
 // 🔴 A tab is "an agent's" ONLY if owners.js has it. A tab the human
 //    opened, or a login tab, is not on record and is never counted and never closed.
 const MAX_AGENT_TABS = 8;
@@ -941,7 +952,7 @@ function recordOpened(page) {
   page.once('close', () => { openedPages.delete(page); });
   return page;
 }
-async function reapAgentTabs(ctx) {
+async function reapAgentTabs(ctx, agent) {
   const marked = [];
   for (const p of ctx.pages()) {
     if (p.isClosed()) continue;
@@ -952,9 +963,11 @@ async function reapAgentTabs(ctx) {
         new Promise((res) => { setTimeout(() => res(null), 600); }),
       ]);
     } catch { /* chrome:// / cross-origin — cannot ask, so treat as not-ours */ }
-    const tid = openedPages.has(p) ? null : await targetIdOf(p);
+    const tid = await targetIdOf(p);
+    const rec = tid && owners.get(CDP, tid);
     // 🔴 not opened by us and not on record → not an agent tab → leave it
-    if (!openedPages.has(p) && !(tid && owners.get(CDP, tid))) continue;
+    if (!openedPages.has(p) && !rec) continue;
+    if (rec && (rec.taken || rec.keep || rec.agent !== (agent || ''))) continue;
     // A page that did not answer is not known to be blank, so it is only ever capped, never
     // closed as dead.
     marked.push({ page: p, id: tabIds.get(p) || 0, blank: !!info && (info.url || '') === 'about:blank' });
@@ -1136,10 +1149,39 @@ async function recordedDriver(page) {
 
 // Record whose tab this is — outside the page (owners.js), so the site cannot see it.
 // Returns false when Chrome did not give an id in time; the caller says so.
-async function recordOwner(page, agent, tabName) {
+// A page the agent's tab opens (target=_blank, window.open) is the agent's too: reachable as tab
+// 'popup', and closed with the rest. Not for a tab a person handed over — that click may be theirs.
+const adopting = new WeakSet();
+const adoptions = new Set();       // popups being recorded right now
+function adoptPopups(page) {
+  if (adopting.has(page)) return;
+  adopting.add(page);
+  const adopt = async (p) => {
+    try {
+      const tid = await targetIdOf(page);
+      const own = tid && owners.get(CDP, tid);
+      if (!own || own.taken) return;
+      // One popup at a time: the one before goes (unless the popup is what opened this one).
+      const before = Object.entries(owners.load(CDP)).filter(([id, r]) => id !== tid && r.agent === own.agent && r.tab === 'popup').map(([id]) => id);
+      recordOpened(p);
+      tabs.set(`${own.agent}::popup`, p);
+      wireLogging(p);
+      const rec = await recordOwner(p, own.agent, 'popup');
+      if (!tablife.isBusy(own.agent, 'popup')) await tablife.shut(CDP, own.agent, before);
+      if (!rec) console.error(`[tabs] a popup of '${own.agent}' was not recorded (Chrome gave no id) — it will not be closed by itself`);
+    } catch (e) { console.error(`[tabs] popup: ${e.message.split('\n')[0]}`); }
+  };
+  page.on('popup', (p) => { const j = adopt(p); adoptions.add(j); j.finally(() => adoptions.delete(j)); });
+}
+
+async function recordOwner(page, agent, tabName, taken = false) {
   const tid = await targetIdOf(page);
   if (!tid) return false;
-  owners.set(CDP, tid, { agent, tab: tabName, id: idOf(page) });
+  // A tab a person handed over stays marked so: it is given back, never closed.
+  const was = owners.get(CDP, tid);
+  owners.set(CDP, tid, { agent: agent || '', tab: tabName, id: idOf(page), ...(taken || (was && was.taken) ? { taken: true } : {}),
+    ...(was && was.keep && was.agent === (agent || '') ? { keep: was.keep } : {}) });
+  adoptPopups(page);
   return true;
 }
 
@@ -1180,7 +1222,7 @@ const KNOWN_KEYS = new Set([
   'console', 'errors', 'network', 'tab', 'account', 'agent', 'selector',
   'newtab', 'newwindow', 'fullPage', 'limit', 'filter',
   'noAutologin', 'scope', 'googleLogin', 'video', 'maxFrames',
-  'collect', 'count', 'days', 'out', 'whisper', 'noTranscript', 'idem', 'upload',
+  'collect', 'count', 'days', 'out', 'whisper', 'noTranscript', 'idem', 'upload', 'close', 'keep', 'asked',
 ]);
 
 // 🔴 What is actually running here. Reported 2026-08-31: a fix was released, pulled,
@@ -1279,9 +1321,10 @@ async function actViaRawCDP(cmd, tab) {
     //    command with nothing to navigate to (eval/read/click alone) still needs an existing tab.
     let openedTab = false;
     try {
-      await raw.attach(cmd.agent ? `${cmd.agent}` : null);
+      await raw.attach(`${cmd.agent || ''}`);
     } catch (e) {
       if ((cmd.goto || cmd.newtab || cmd.newwindow)) {
+        const old = tablife.tabsOf(CDP, cmd.agent);
         await capRawOpened();
         // 🔵 With a goto, open blank first: the identity override (identity.js) must be on the
         //    session BEFORE the first request leaves, so the goto below does the navigating.
@@ -1290,7 +1333,8 @@ async function actViaRawCDP(cmd, tab) {
         openedTab = true;
         // 🔴 Record it. Without this the fallback opens tabs nothing can identify later
         //    (measured 2026-10-03: `wb close` closed 0 while the agent's tabs sat open).
-        if (cmd.agent) owners.set(CDP, rawOpened[rawOpened.length - 1], { agent: cmd.agent, tab: cmd.tab || 'main' });
+        owners.set(CDP, rawOpened[rawOpened.length - 1], { agent: cmd.agent || '', tab: cmd.tab || 'main' });
+        await closeOld(cmd.agent, old, null);
       } else {
         throw e;   // no tab and nothing opens one — the honest "run go first" error stands
       }
@@ -1654,6 +1698,55 @@ async function maybeAutofillLogin(page, cmd, summary) {
   return { origin, submitted: r.submitted, submitError: r.submitError, needsConfirm: r.needsConfirm, notes: r.notes };
 }
 
+const forgetTabs = (agent, except) => { for (const k of [...tabs.keys()]) if (k.startsWith(`${agent || ''}::`) && k !== except) tabs.delete(k); };
+// After this agent opened a tab: what it had before goes. 🔴 The new tab is fine either way, so a
+// close that fails is said in the log and left to the sweep — it does not fail the command.
+async function closeOld(agent, ids, key) {
+  try { if (await tablife.shut(CDP, agent, ids)) forgetTabs(agent, key); } catch (e) {
+    console.error(`[tabs] old tab(s) of '${agent || ''}' not closed: ${e.message.split('\n')[0]}`);
+  }
+}
+// What to say about closing. Never throws: what came before it was already done.
+async function finishTabs(agent, how) {
+  try {
+    await Promise.race([Promise.allSettled([...adoptions]), new Promise((r) => { setTimeout(r, 2000); })]);
+    const n = await tablife.finish(CDP, agent, how === 'kept');
+    if (n === null) return { notClosed: 'the tab was left open: another command of yours is running in it' };
+    forgetTabs(agent);
+    return { did: `closed ${n} tab(s)` };
+  } catch (e) { return { notClosed: `the tab could not be closed (${e.message.split('\n')[0]}) — it goes once it sits unused` }; }
+}
+
+// A person asked for this tab to stay (`--keep "what they said"`): recorded with their words.
+async function keepTab(cmd, tab, out) {
+  const recs = Object.entries(owners.load(CDP)).filter(([, r]) => r.agent === (cmd.agent || '') && r.tab === tab);
+  for (const [id, r] of recs) owners.set(CDP, id, { ...r, keep: cmd.keep });
+  if (recs.length) out.kept = cmd.keep;
+  else out.notKept = 'this tab is not on record, so it was not marked to stay open';
+}
+
+// Every command, either lane: note that the agent is at work, and close its tab when it says it is done.
+async function perform(cmd) {
+  const agent = (cmd || {}).agent; const tab = (cmd || {}).tab || 'main';
+  if (cmd && cmd.keep != null && (typeof cmd.keep !== 'string' || cmd.keep.trim().length < 2 || cmd.close)) {
+    throw Object.assign(new Error('keep needs what the user said when they asked for the tab to stay open, and cannot go with close'), { status: 400 });
+  }
+  await tablife.begin(agent, tab);
+  let out = null;
+  try { out = await act(cmd); } finally { tablife.end(agent, tab, cmd || {}, out); }
+  // 🔴 Not when the page wants a person, or a part failed: closing would throw away what to look at.
+  if (cmd.keep) await keepTab(cmd, tab, out);
+  if (cmd.close) {
+    const keep = out.reconnect || (out.autologin && out.autologin.needsConfirm) || out.evalError || out.readError || out.shotError || out.unsupportedOnFallback;
+    if (keep) out.notClosed = 'the tab was left open: this command did not finish cleanly';
+    else {
+      const f = await finishTabs(agent, cmd.close);
+      if (f.did) out.done = [...(out.done || []), f.did]; else out.notClosed = f.notClosed;
+    }
+  }
+  return out;
+}
+
 async function act(cmd) {
   const unknown = Object.keys(cmd || {}).filter((k) => !KNOWN_KEYS.has(k));
   if (unknown.length) {
@@ -1755,11 +1848,14 @@ async function act(cmd) {
 
   if (cmd.newtab) {
     const c = await pickContext(acct, explicit);
+    const old = tablife.tabsOf(CDP, cmd.agent);
     // 🔴 Reap before opening — newtab bypasses getTab, so without this it is the main way
     //    tabs pile up (every {newtab:true} adds one, none are ever removed). The page we
     //    are about to create has no mark yet, so the reaper cannot touch it.
-    await reapAgentTabs(c);
+    await reapAgentTabs(c, cmd.agent);
     page = recordOpened(await c.newPage());
+    await recordOwner(page, cmd.agent, tab);
+    await closeOld(cmd.agent, old, null);
     // Same key shape as getTab — see the note there on why the account is not part of it.
     tabs.set(`${cmd.agent || ''}::${tab}`, page);
     done.push('newtab');
@@ -1772,6 +1868,7 @@ async function act(cmd) {
     // 'page' event to adopt the playwright Page it produces, so the rest of the tab
     // machinery is unchanged.
     const c = await pickContext(acct, explicit);
+    const old = tablife.tabsOf(CDP, cmd.agent);
     const anchor = c.pages().find((p) => !p.isClosed()) || await c.newPage();
     const cdp = await c.newCDPSession(anchor);
     const appeared = c.waitForEvent('page', { timeout: 5000 }).catch(() => null);
@@ -1779,7 +1876,9 @@ async function act(cmd) {
     await cdp.detach().catch(() => {});
     const opened = await appeared;
     if (!opened) throw new Error('newwindow: opened a window but could not attach to it');
-    page = opened;
+    page = recordOpened(opened);
+    await recordOwner(page, cmd.agent, tab);
+    await closeOld(cmd.agent, old, null);
     tabs.set(`${cmd.agent || ''}::${tab}`, page);
     done.push('newwindow');
   }
@@ -2177,9 +2276,14 @@ async function act(cmd) {
   }
 
   // 🔵 Who is driving this tab, kept outside the page. `wb tabs` shows it, `wb close` uses it.
-  if (cmd.agent && !await recordOwner(page, cmd.agent, tab)) {
+  if (!await recordOwner(page, cmd.agent, tab)) {
     result.ownerWarning = 'could not record this tab as yours (Chrome did not give its id in time) — '
       + `"wb close --agent ${cmd.agent}" may not find it until the next command on it.`;
+  }
+  // Leftovers of this agent (a popup, a tab from before the engine restarted) go when it moves on.
+  if (cmd.goto) {
+    const here = await targetIdOf(page);
+    if (here) await closeOld(cmd.agent, tablife.tabsOf(CDP, cmd.agent).filter((id) => id !== here), `${cmd.agent || ''}::${tab}`);
   }
   if (cmd.wait) { await page.waitForTimeout(Math.min(cmd.wait, 15000)); done.push(`wait ${cmd.wait}ms`); }
 
@@ -2389,6 +2493,7 @@ function readBody(req) {
   });
 }
 
+const mine = (agent, asked) => ownbrowser.check({ num: BROWSER_NUM, cdp: CDP, agent, asked });
 const server = http.createServer(async (req, res) => {
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   try {
@@ -2464,6 +2569,11 @@ const server = http.createServer(async (req, res) => {
     }
     // 🔴 Session backup / restore. This is the only path where cookie 'values' travel.
     //    This endpoint is another reason the 127.0.0.1 binding is mandatory.
+    // 🔴 Whose browser is this? Asked before anything that reads or drives it. (/act and /take say who
+    //    they are in the body and are asked there; the rest may say it in a header.)
+    const who = req.headers['x-wb-agent'];
+    const askedFor = req.headers['x-wb-asked'] && decodeURIComponent(req.headers['x-wb-asked']);
+    if (!['/act', '/take', '/release'].includes((req.url || '').split('?')[0])) mine(who, askedFor);
     if (req.method === 'GET' && req.url === '/session') {
       await connect();
       const c = ctx || browser.contexts()[0];
@@ -2536,6 +2646,8 @@ const server = http.createServer(async (req, res) => {
       return res.end(JSON.stringify({ ok: true }));
     }
     if (req.method === 'POST' && req.url === '/cred/login') {
+      await tablife.begin(who, 'main');
+      res.once('close', () => tablife.end(who, 'main'));
       // Autologin. Body: { origin, agent, tab?, confirmSubmit? }. Fills fields over CDP; the
       // secret goes value->field and never back to the caller.
       if (!credPassphrase) {
@@ -2695,6 +2807,7 @@ const server = http.createServer(async (req, res) => {
       //    own — see the note in getTab. This endpoint is the one exception, and it exists
       //    because the person asked for it explicitly.
       const body = JSON.parse((await readBody(req)) || '{}');
+      mine(body.agent || who, body.asked || askedFor);
       await connect();
       const pages = ctx.pages().filter((p) => !p.isClosed());
       const idx = Number(body.n);
@@ -2707,9 +2820,16 @@ const server = http.createServer(async (req, res) => {
       const page = pages[idx - 1];
       const agent = body.agent || '';
       const tabName = body.tab || 'main';
-      tabs.set(`${agent}::${tabName}`, page);
-      wireLogging(page);
-      await recordOwner(page, agent, tabName);
+      // One tab per agent: what it had is closed (an earlier handed-over tab is given back).
+      await tablife.begin(agent, tabName);
+      try {
+        const old = tablife.tabsOf(CDP, agent);
+        const tid = await targetIdOf(page);
+        tabs.set(`${agent}::${tabName}`, page);
+        wireLogging(page);
+        await recordOwner(page, agent, tabName, true);
+        await closeOld(agent, old.filter((id) => id !== tid), `${agent}::${tabName}`);
+      } finally { tablife.end(agent, tabName); }
       return res.end(JSON.stringify({
         taken: { n: idx, url: page.url(), title: await titleOf(page) },
         as: { agent, tab: tabName },
@@ -2718,6 +2838,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && req.url === '/release') {
       // Give the tab back. The agent stops driving it; the tab itself is left alone.
       const body = JSON.parse((await readBody(req)) || '{}');
+      mine(body.agent || who, askedFor);
       const key = `${body.agent || ''}::${body.tab || 'main'}`;
       const page = tabs.get(key);
       if (!page) {
@@ -2731,7 +2852,13 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'POST' && req.url === '/act') {
       const cmd = JSON.parse((await readBody(req)) || '{}');
-      if (cmd.idem == null) return res.end(JSON.stringify(await act(cmd), null, 2));
+      mine(cmd.agent || who, cmd.asked || askedFor);
+      if (cmd.close && !Object.keys(cmd).some((k) => !['close', 'agent', 'tab', 'account', 'wait', 'asked'].includes(k))) {
+        await tablife.ready(cmd.agent, null);
+        const f = await finishTabs(cmd.agent, cmd.close);
+        return res.end(JSON.stringify({ agent: cmd.agent, ...(f.did ? { done: [f.did] } : { notClosed: f.notClosed }) }));
+      }
+      if (cmd.idem == null) return res.end(JSON.stringify(await perform(cmd), null, 2));
       // 🔴 One key, one run (idem.js). Asked again → the first run's reply, never a second run.
       const prior = idem.begin(cmd.idem);
       if (prior.state === 'done') {
@@ -2748,7 +2875,7 @@ const server = http.createServer(async (req, res) => {
       // 🔴 Free the key only if nothing was clicked or typed. A run that failed or stopped for
       //    a person after its input started may have taken effect (the submit went through,
       //    then a second-factor page came up) — that key stays "unknown" until a person checks.
-      try { out = await act(cmd); } catch (e) { if (acted.has(cmd)) idem.unsure(cmd.idem); else idem.fail(cmd.idem); throw e; }
+      try { out = await perform(cmd); } catch (e) { if (acted.has(cmd)) idem.unsure(cmd.idem); else idem.fail(cmd.idem); throw e; }
       // A fallback that skipped part of the request did not do the unit of work — never store
       // it as done (a later run with the same key would replay "done" for something not done).
       // A reply that carries an error (eval threw, the read or the shot failed) did not finish
@@ -2815,6 +2942,45 @@ server.on('error', (e) => {
   }
   process.exit(1);
 });
+// Tabs nobody is using. 🔴 A sweep that fails says so; the next one tries again.
+setInterval(() => {
+  tablife.sweep(CDP).then((gone) => {
+    for (const g of gone) forgetTabs(g.agent);
+    for (const g of gone) console.log(`[tabs] closed ${g.closed} tab(s) of '${g.agent}' — unused for ${g.after / 60000} min`);
+  }).catch((e) => { if (!/ECONNREFUSED/.test(e.message)) console.error(`[tabs] sweep failed: ${e.message.split('\n')[0]}`); });
+}, Math.min(30000, tablife.IDLE_MS / 2)).unref();
+
+// An agent's own browser that nobody has used for a while is closed, the way a person closes it
+// (Browser.close — logins are written out), and this engine with it; `wb` starts both again.
+// 🔴 Only under the own-browser rule, never browser 1, and never with a tab open that is not an
+//    agent's leftover: a page a person opened, was handed back, or asked to keep holds it open.
+async function quitIfUnused() {
+  const p = ownbrowser.policy();
+  if (p.ownBrowser !== true || BROWSER_NUM === '1') return;
+  const min = Number(p.browserIdleMin);
+  const limit = (min > 0 ? min : 30) * 60000;
+  if (tablife.quietFor() < limit) return;
+  const rec = owners.load(CDP);
+  const blank = (u) => /^(about:blank|chrome:\/\/(newtab|new-tab-page|version).*|file:.*\/home\.html)$/.test(u || '');
+  // The sweep closes what agents leave, by its own rules; only Chrome's very last tab can remain.
+  const unused = (t, i, all) => { const r = rec[t.id]; return r ? all.length === 1 && !r.taken && !r.keep && !tablife.isHolding(r.agent) : blank(t.url); };
+  const { getJSON } = require('./rawcdp');
+  const open = (await getJSON(`${CDP}/json/list`)).filter((t) => t.type === 'page');
+  if (!open.every(unused) || tablife.quietFor() < limit) return;
+  const { webSocketDebuggerUrl } = await getJSON(`${CDP}/json/version`);
+  console.log(`[own] unused for ${limit / 60000} min — closing this browser and its engine`);
+  await new Promise((ok, no) => {
+    const w = new WebSocket(webSocketDebuggerUrl);
+    w.onopen = () => (tablife.quietFor() < limit ? no(new Error('a command came in — staying open')) : w.send(JSON.stringify({ id: 1, method: 'Browser.close' })));
+    w.onmessage = ok; w.onclose = ok; w.onerror = () => no(new Error('could not reach Chrome'));
+    setTimeout(() => no(new Error('Browser.close: no answer in 10s')), 10000).unref();
+  });
+  process.exit(0);
+}
+setInterval(() => {
+  quitIfUnused().catch((e) => { if (!/ECONNREFUSED/.test(e.message)) console.error(`[own] browser not closed: ${e.message.split('\n')[0]}`); });
+}, 30000).unref();
+
 server.listen(PORT, '127.0.0.1', () => {
   console.log(`WBROWSER_ENGINE_UP http://127.0.0.1:${PORT}  → cdp ${CDP}`);
 });

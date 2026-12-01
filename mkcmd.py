@@ -225,4 +225,10 @@ if __name__ == "__main__":
     idem_key = os.environ.get("WIN_IDEM", "").strip()
     if idem_key:
         cmd["idem"] = idem_key
+    # 🔵 --close (parsed in wb): close this agent's tab when the command is done.
+    if os.environ.get("WIN_CLOSE", "").strip():
+        cmd["close"] = True
+    for env, key in (("WIN_KEEP", "keep"), ("WIN_ASKED", "asked")):
+        if os.environ.get(env, "").strip():
+            cmd[key] = os.environ[env].strip()
     print(json.dumps(cmd, ensure_ascii=False))

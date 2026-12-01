@@ -270,7 +270,9 @@ la ventana nueva y desde entonces se mantienen.
 ./wb tabs                  pestañas numeradas — y quién conduce cada una
 ./wb take <n>              entrega al agente la pestaña que tienes delante
 ./wb release               recupérala
-./wb close                 cierra solo las pestañas que tú abriste
+./wb close                 cierra tu pestaña (--kept: también la que el usuario pidió conservar)
+                           una pestaña por agente · se cierra tras 5 min sin uso · --close en el último comando
+                           --keep "lo que dijo el usuario" solo si lo pidió
 ./wb status                ¿todo funcionando? ¿qué perfil?
 ./wb show                  trae la ventana del navegador al frente
 ```
@@ -447,6 +449,10 @@ O asigna sitios a cuentas en `accounts.json`:
 > vuelve a abrir con el mismo perfil y muestra los inicios de sesión antes y después. Solo actúa sobre
 > un navegador con nombre y solo si se comprueba que el proceso de su puerto usa ese perfil; en WSL con
 > Chrome de Windows no se puede comprobar y se niega — cierra la ventana y ejecuta `up`.
+
+### Cada agente, su propio navegador
+
+Con `{ "ownBrowser": true }` en `~/.wbrowser/policy.json`, cada agente recibe su propio navegador y perfil, creado la primera vez y reutilizado siempre. El motor rechaza el navegador compartido (el 1) y los de otros agentes, venga el comando por wb, MCP, cron o HTTP. `--asked "lo que dijo el usuario"` deja pasar un comando y queda en `~/.wbrowser/asked.log`. Un navegador sin uso durante 30 minutos se cierra y vuelve cuando hace falta. 🔴 Límites: se confía en el nombre que trae el comando, y no se ve a un programa que hable directamente con el puerto de depuración de Chrome.
 
 ---
 

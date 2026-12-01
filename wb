@@ -64,11 +64,16 @@ if [ -n "$BROWSER" ]; then
 else
   _RESOLVED=""
 fi
+_use() {   # _use '<num>\t<name>\t<cdp>\t<engine>'
+  BROWSER_NUM=$(printf '%s' "$1" | cut -f1)
+  BROWSER_NAME=$(printf '%s' "$1" | cut -f2)
+  CDP_PORT=$(printf '%s' "$1" | cut -f3)
+  ENGINE_PORT=$(printf '%s' "$1" | cut -f4)
+  ENGINE="http://127.0.0.1:${ENGINE_PORT}"
+  CDP="http://127.0.0.1:${CDP_PORT}"
+}
 if [ -n "$_RESOLVED" ]; then
-  BROWSER_NUM=$(printf '%s' "$_RESOLVED" | cut -f1)
-  BROWSER_NAME=$(printf '%s' "$_RESOLVED" | cut -f2)
-  CDP_PORT=$(printf '%s' "$_RESOLVED" | cut -f3)
-  ENGINE_PORT=$(printf '%s' "$_RESOLVED" | cut -f4)
+  _use "$_RESOLVED"
 else
   # No -b: the default browser. 🔵 A raw WBROWSER_PORT/WBROWSER_CDP_PORT still wins here,
   #    which is how the tests and existing setups pin a port. -b and an explicit port
@@ -135,7 +140,7 @@ _post() {   # _post '<json>'
   #    idle. WIN_TIMEOUT still overrides.
   local _t="${WIN_TIMEOUT:-120}"
   local _out _rc
-  _out=$(curl -s --max-time "$_t" -X POST "$ENGINE/act" \
+  _out=$(curl -s --max-time "$_t" -X POST "$ENGINE/act" "${HDR[@]}" \
     -H 'Content-Type: application/json' -d "$1"); _rc=$?
   if [ "$_rc" = 28 ]; then
     printf '{"error":"the request was cut off after %ss by this client, not by the engine — the engine may still be working. On a loaded machine a goto on a heavy site (x.com) has been measured at 40s+. Raise it with WIN_TIMEOUT=180, or check load with `uptime`."}\n' "$_t"
@@ -216,7 +221,7 @@ AGENT_NAME="$(_agent_name)"
 
 _json() {
   WIN_ACCOUNT_RESOLVED="$ACCOUNT" WIN_AGENT="$AGENT_NAME" WIN_TAB="$TAB" \
-    WIN_NO_AUTOLOGIN="${NO_AUTOLOGIN:-}" WIN_SCOPE="${SCOPE:-}" WIN_IDEM="${IDEM:-}" \
+    WIN_NO_AUTOLOGIN="${NO_AUTOLOGIN:-}" WIN_SCOPE="${SCOPE:-}" WIN_IDEM="${IDEM:-}" WIN_CLOSE="${CLOSE_AFTER:-}" WIN_KEEP="${KEEP:-}" WIN_ASKED="${ASKED:-}" \
     python3 "$DIR/mkcmd.py" "$@"
 }
 
@@ -307,6 +312,13 @@ while [ $# -gt 0 ]; do
     #    nothing is exactly the silent failure this tool guards against.
     --agent)      AGENT_OVERRIDE="${2:-}"; shift 2 || shift ;;
     --agent=*)    AGENT_OVERRIDE="${1#--agent=}"; shift ;;
+    # 🔵 --close: the agent's tab is closed when this command is done (the last command of a task).
+    --close) CLOSE_AFTER=1; shift ;;
+    # 🔵 Only when the user asked for it, in their words: --keep leaves this tab open, --asked uses
+    #    a browser that is not the agent's own. Both are written down.
+    --keep|--asked)
+      [ "${#2}" -ge 2 ] 2>/dev/null && case "$2" in -*) false ;; esac || { echo "❌ $1 needs what the user said, e.g. $1 \"leave the report open\"" >&2; exit 2; }
+      if [ "$1" = --keep ]; then KEEP="$2"; else ASKED="$2"; fi; shift 2 ;;
     --browser|-b) shift 2 || shift ;;   # already read in the pre-scan above
     --browser=*)  shift ;;
     # 🔵 Turn off the automatic login auto-fill for this one command — when you want the raw
@@ -331,9 +343,52 @@ done
 set -- "${ARGS[@]+"${ARGS[@]}"}"
 # An explicit --agent wins over every derivation in _agent_name (which itself honours
 # WIN_AGENT first, so setting it here is enough).
-[ -n "$AGENT_OVERRIDE" ] && AGENT_NAME="$AGENT_OVERRIDE"
+[ -n "$AGENT_OVERRIDE" ] && { AGENT_NAME="$AGENT_OVERRIDE"; export WIN_AGENT="$AGENT_OVERRIDE"; }
 
 cmd="${1:-status}"; shift || true
+
+# 🔴 The own-browser rule (ownbrowser.js): where this machine has it on, no -b means the agent's own
+#    browser, and another one needs the user's words. The engine refuses as well; this says it first.
+HDR=(-H "X-Wb-Agent: $AGENT_NAME")
+if [ -n "${ASKED:-}" ]; then
+  export WB_ASKED="$(python3 -c 'import sys,urllib.parse;print(urllib.parse.quote(sys.argv[1]))' "$ASKED")"
+  HDR+=(-H "X-Wb-Asked: $WB_ASKED")
+fi
+OWN_RULE=""
+if [ -f "$HOME/.wbrowser/policy.json" ]; then
+  OWN_RULE="$(python3 "$DIR/browsers.py" rule)" || { echo "❌ ~/.wbrowser/policy.json could not be read — not running" >&2; exit 1; }
+fi
+# Pinned ports (tests, special setups) are left as they are — the engine there still checks.
+if [ -n "$OWN_RULE" ] && [ -z "${WBROWSER_PORT:-}${WBROWSER_CDP_PORT:-}" ]; then
+  # A session whose own name is known goes by it: another name would be another browser.
+  if [ -n "${WIN_AGENT:-}" ] && [ -z "${ASKED:-}" ]; then
+    _real="$(WIN_AGENT= _agent_name)"
+    case "$_real" in agent@*|"$AGENT_NAME") ;;
+      *) echo "❌ You are '$_real', so '$AGENT_NAME' is not your name to use. If the user asked for this: --asked \"<what they said>\"" >&2; exit 1 ;;
+    esac
+  fi
+  case "$cmd" in browsers|version|--version|-v|help|--help|-h|bench) ;;
+    new)
+      [ -n "${ASKED:-}" ] || { echo "❌ Each agent has one browser here: run wb without -b and it is made for you. If the user asked for another: wb new <name> --asked \"<what they said>\"" >&2; exit 1; } ;;
+    *)
+      if [ -z "$BROWSER" ]; then
+        _L="$(python3 "$DIR/browsers.py" own "$AGENT_NAME")" || exit 1
+        _use "$_L"; BROWSER="$BROWSER_NAME"; LOG="$(_state_dir)/engine-${BROWSER_NAME}.log"
+      elif [ "$BROWSER_NUM" = 1 ]; then
+        case "$cmd" in up|status|logs) ;;
+          *) [ -n "${ASKED:-}" ] || node -e "try{require('$DIR/ownbrowser').check({num:1,cdp:'$CDP',agent:process.argv[1]})}catch(e){console.error('❌ '+e.message);process.exit(1)}" "$AGENT_NAME" || exit 1 ;;
+        esac
+      elif [ -z "${ASKED:-}" ]; then
+        case "$cmd" in status|logs) ;; *) python3 "$DIR/browsers.py" allowed "$BROWSER" "$AGENT_NAME" >/dev/null || exit 1 ;; esac
+      fi
+      # Your browser is closed while unused — start it when it is needed, same profile.
+      case "$cmd" in up|down|status|logs|restart|close|release|new) ;;
+        *) if [ "$BROWSER_NUM" != 1 ] && ! { _engine_up && _cdp_up; }; then
+             "$DIR/wb" -b "$BROWSER_NAME" ${ASKED:+--asked "$ASKED"} up >&2 || exit 1
+           fi ;;
+      esac ;;
+  esac
+fi
 
 # 🔴 One gate, before the dispatch. Gating command by command means the next command
 #    added is unguarded by default — `shot` and `tabs` were, and on a fresh clone they
@@ -351,6 +406,15 @@ if [ -n "${IDEM:-}" ]; then
   case "$cmd" in
     go|read|click|type|press|upload|console|errors|network|eval|collect|video) ;;
     *) echo "❌ --idem works with go, read, click, type, press, upload, console, errors, network, eval, collect and video — not with '$cmd'. Not running." >&2; exit 2 ;;
+  esac
+fi
+
+# Same for --close: where it would be dropped silently, refuse. (`wb close` closes the tab by itself.)
+if [ -n "${CLOSE_AFTER:-}${KEEP:-}" ]; then
+  [ -z "${CLOSE_AFTER:-}" ] || [ -z "${KEEP:-}" ] || { echo "❌ --close and --keep say opposite things" >&2; exit 2; }
+  case "$cmd" in
+    go|read|click|type|press|upload|console|errors|network|eval|collect|video) ;;
+    *) echo "❌ --close and --keep work with go, read, click, type, press, upload, console, errors, network, eval, collect and video — not with '$cmd'. Use 'wb close'." >&2; exit 2 ;;
   esac
 fi
 
@@ -380,6 +444,8 @@ case "$cmd" in
     #    (agents never handle passwords). Browser 1 is the Chrome you were already in.
     if [ "$BROWSER_NUM" != 1 ]; then
       export WBROWSER_CDP_PORT="$CDP_PORT"
+      # Its own profile: nothing is copied into it from the person's Chrome, saved passwords included.
+      export WBROWSER_NO_PROFILE_SEED=1
       export WBROWSER_PROFILE_DIR="${WBROWSER_PROFILE_ROOT:-$HOME/.wbrowser}/$BROWSER_NAME"
       echo "· Browser $BROWSER_NUM '$BROWSER_NAME'  (CDP $CDP_PORT, engine $ENGINE_PORT)"
     fi
@@ -560,11 +626,11 @@ if not d.get('browser'):
 " 2>/dev/null
     fi
     # 🔴 Don't stop at "attached" — whether it's a logged-in window or an empty one is the real issue.
-    _cdp_up && WBROWSER_ENGINE="$ENGINE" python3 "$DIR/whoami.py" "$CDP"
+    _cdp_up && WB_AGENT="$AGENT_NAME" WBROWSER_ENGINE="$ENGINE" python3 "$DIR/whoami.py" "$CDP"
     ;;
   whoami)
     _cdp_up || { echo "❌ Chrome is not running"; exit 1; }
-    WBROWSER_ENGINE="$ENGINE" python3 "$DIR/whoami.py" "$CDP" --verbose
+    WB_AGENT="$AGENT_NAME" WBROWSER_ENGINE="$ENGINE" python3 "$DIR/whoami.py" "$CDP" --verbose
     ;;
   go|read|click|type|press|upload|console|errors|network|eval)
           _post "$(_json "$cmd" "$@")" | _pretty ;;
@@ -687,7 +753,7 @@ elif v.get('video'):
     #    from its own page list — so `./wb take 3` could mean a different tab than the 3
     #    you just read here. One counter, one place.
     _require_engine
-    curl -s --max-time 30 "$ENGINE/tabs" | python3 -c "
+    curl -s --max-time 30 "${HDR[@]}" "$ENGINE/tabs" | python3 -c "
 import json, sys
 d = json.load(sys.stdin)
 tabs = d.get('open') or []
@@ -723,7 +789,7 @@ print('  ./wb release    give it back')
       echo "   Run from an agent directory (.../AGENT/<name>) or set WIN_AGENT=<name>."
       exit 1
     }
-    curl -s --max-time 30 -X POST "$ENGINE/take" -H 'Content-Type: application/json' \
+    curl -s --max-time 30 "${HDR[@]}" -X POST "$ENGINE/take" -H 'Content-Type: application/json' \
       -d "{\"n\": $1, \"agent\": \"$AGENT_NAME\", \"tab\": \"${2:-main}\"}" \
       | python3 -c "
 import json, sys
@@ -736,9 +802,14 @@ print(f\"   {t.get('url') or ''}\")
 print(f\"   The agent carries on from here. ./wb release gives it back.\")
 "
     ;;
+  _engine)
+    # For MCP and cron: who this is and where its browser answers, started if need be.
+    _require_engine
+    printf '%s\t%s\n' "$AGENT_NAME" "$ENGINE"
+    ;;
   release)
     _require_engine
-    curl -s --max-time 30 -X POST "$ENGINE/release" -H 'Content-Type: application/json' \
+    curl -s --max-time 30 "${HDR[@]}" -X POST "$ENGINE/release" -H 'Content-Type: application/json' \
       -d "{\"agent\": \"$AGENT_NAME\", \"tab\": \"${1:-main}\"}" \
       | python3 -c "
 import json, sys
@@ -751,7 +822,7 @@ print(f\"✅ Released — the tab is yours again: {d.get('url') or ''}\")
   logins)
     # What are we logged into (by cookie domain). We never look at the values.
     _cdp_up || { echo "❌ Browser is not running — ./wb up"; exit 1; }
-    curl -s --max-time 30 "$ENGINE/logins" | python3 -c "
+    curl -s --max-time 30 "${HDR[@]}" "$ENGINE/logins" | python3 -c "
 import json,sys
 d=json.load(sys.stdin)
 if 'error' in d: print('❌', d['error']); sys.exit(1)
@@ -769,7 +840,7 @@ for c in d.get('contexts', []):
     ;;
   windows)
     # Show the profile windows the user opened, grouped by account.
-    curl -s --max-time 30 "$ENGINE/windows" | python3 "$DIR/fmtwin.py"
+    curl -s --max-time 30 "${HDR[@]}" "$ENGINE/windows" | python3 "$DIR/fmtwin.py"
     ;;
   show)
     # 🔵 The answer to "there are too many Chrome windows, I can't tell which one is the agent's".
@@ -804,7 +875,7 @@ PY
   close)
     # Close only the tabs my agent opened. 🔴 Closing the last tab shuts the browser
     #    down with it (measured 2026-08-23) — always leave one behind.
-    python3 - "$CDP" "$AGENT_NAME" <<'PY'
+    python3 - "$CDP" "$AGENT_NAME" "${1:-}" <<'PY'
 import json, re, sys, urllib.request
 cdp, me = sys.argv[1], (sys.argv[2] if len(sys.argv) > 2 else "")
 try:
@@ -825,7 +896,9 @@ except FileNotFoundError:
     owned = {}
 except ValueError:
     print(f"❌ {_f} is not valid JSON — not closing anything"); sys.exit(1)
-mine = [t for t in tabs if me and (owned.get(t["id"]) or {}).get("agent") == me]
+# A tab a person handed over (`wb take`) is theirs: `wb release` gives it back, closing it does not.
+mine = [t for t in tabs if me and (owned.get(t["id"]) or {}).get("agent") == me and not owned[t["id"]].get("taken")
+        and (not owned[t["id"]].get("keep") or "--kept" in sys.argv)]   # kept: the user asked for it
 
 if not mine:
     print(f"· '{me}' has no open tabs"); sys.exit(0)
@@ -917,7 +990,7 @@ print('Saved:', '$OUT')
     TAG="${1:-}"; SITE="${2:-}"
     [ -n "$TAG" ] && [ -n "$SITE" ] || { echo "Usage: wb remember <task-tag> <site>   e.g. wb remember email mail.example.com" >&2; exit 1; }
     ORIGIN="$(printf '%s' "$SITE" | sed -E 's#^https?://##; s#/.*$##')"
-    curl -s -X POST "$ENGINE/memory/remember" -H 'Content-Type: application/json' \
+    curl -s -X POST "$ENGINE/memory/remember" "${HDR[@]}" -H 'Content-Type: application/json' \
       -d "$(WIN_TAG="$TAG" WIN_ORIGIN="$ORIGIN" python3 -c 'import json,os;print(json.dumps({"tag":os.environ["WIN_TAG"],"origin":os.environ["WIN_ORIGIN"]}))')" \
       | python3 -c "import json,sys; d=json.load(sys.stdin); print('✅ remembered' if d.get('ok') else '❌ '+str(d.get('error')))"
     ;;
@@ -926,7 +999,7 @@ print('Saved:', '$OUT')
     _require_engine
     TAG="${1:-}"
     [ -n "$TAG" ] || { echo "Usage: wb recall <task-tag>   e.g. wb recall email" >&2; exit 1; }
-    curl -s -X POST "$ENGINE/memory/recall" -H 'Content-Type: application/json' \
+    curl -s -X POST "$ENGINE/memory/recall" "${HDR[@]}" -H 'Content-Type: application/json' \
       -d "$(WIN_TAG="$TAG" python3 -c 'import json,os;print(json.dumps({"tag":os.environ["WIN_TAG"]}))')" \
       | python3 -c "
 import json,sys

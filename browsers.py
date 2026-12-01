@@ -32,6 +32,19 @@ def ports_for(num):
     return 9300 + num, 7800 + num
 
 
+def own_rule():
+    """Does this machine give every agent its own browser? (ownbrowser.js has the rule.)"""
+    path = os.path.join(os.path.expanduser("~"), ".wbrowser", "policy.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            v = json.load(f).get("ownBrowser", False)
+        if not isinstance(v, bool):
+            raise SystemExit("%s: \"ownBrowser\" must be true or false" % path)
+        return v
+    except FileNotFoundError:
+        return False
+
+
 def registry_path():
     root = os.environ.get("WBROWSER_STATE_DIR") or os.path.join(
         os.path.expanduser("~"), ".local", "state", "wbrowser")
@@ -43,13 +56,32 @@ def load():
     try:
         with open(registry_path(), encoding="utf-8") as f:
             return json.load(f)
-    except (OSError, ValueError):
-        return {"browsers": []}          # [{num, name}], num starts at 2
+    except FileNotFoundError:
+        return {"browsers": []}          # [{num, name, owner?}], num starts at 2
+    except ValueError:
+        # Reading a broken registry as empty would hand out numbers (and profiles) already in use.
+        sys.stderr.write("%s is not valid JSON — fix or remove it.\n" % registry_path())
+        sys.exit(1)
 
 
 def save(data):
-    with open(registry_path(), "w", encoding="utf-8") as f:
+    tmp = "%s.%d" % (registry_path(), os.getpid())
+    with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2, ensure_ascii=False)
+    os.replace(tmp, registry_path())
+
+
+def locked(fn):
+    """One writer at a time: two agents starting together must not get the same number."""
+    def run(*a):
+        try:
+            import fcntl
+        except ImportError:              # Windows: no lock there
+            return fn(*a)
+        with open(registry_path() + ".lock", "w") as lk:
+            fcntl.flock(lk, fcntl.LOCK_EX)
+            return fn(*a)
+    return run
 
 
 def emit(num, name):
@@ -73,7 +105,7 @@ def resolve(token):
     return 1
 
 
-def add(name):
+def add(name, owner=None):
     if not name or name.isdigit() or name in ("default",):
         sys.stderr.write("A browser name must be a word, not a number or 'default'.\n")
         return 2
@@ -96,10 +128,47 @@ def add(name):
                              "case-insensitive disk — pick another name.\n" % (name, b["num"], b["name"]))
             return 2
     num = max([1] + [b["num"] for b in data["browsers"]]) + 1
-    data["browsers"].append({"num": num, "name": name})
+    data["browsers"].append({"num": num, "name": name, **({"owner": owner} if owner else {})})
     save(data)
     emit(num, name)
     return 0
+
+
+def nobody(agent):
+    return not agent or agent.startswith("agent@") or agent == "mcp"
+
+
+def own(agent):
+    """This agent's own browser: the same one every time, made the first time."""
+    if nobody(agent):
+        sys.stderr.write("'%s' is nobody in particular, and each browser belongs to one agent. "
+                         "Name yourself with --agent (or WIN_AGENT).\n" % agent)
+        return 1
+    data = load()
+    for b in data["browsers"]:
+        if b.get("owner") == agent:
+            emit(b["num"], b["name"])
+            return 0
+    base = re.sub(r"[^A-Za-z0-9_-]", "-", agent).lstrip("-_")[:28] or "agent"
+    taken = {b["name"].lower() for b in data["browsers"]}
+    name, i = base, 2
+    while name.lower() in taken or name.isdigit() or name == "default":
+        name, i = "%s-%d" % (base, i), i + 1
+    return add(name, agent)
+
+
+def allowed(token, agent):
+    """Is that browser this agent's? (The engine asks the same of the registry.)"""
+    b = next((x for x in load()["browsers"] if token in (x["name"], str(x["num"]))), None)
+    if b is None:
+        return resolve(token)            # says what is wrong
+    if b.get("owner") == agent:
+        emit(b["num"], b["name"])
+        return 0
+    sys.stderr.write("Browser %d '%s' %s. Leave out -b to use your own. If the user asked for this one: "
+                     "--asked \"<what they said>\"\n" % (b["num"], b["name"],
+                     "belongs to '%s', not '%s'" % (b["owner"], agent) if b.get("owner") else "has no owner"))
+    return 1
 
 
 def profile_dir(name):
@@ -107,6 +176,10 @@ def profile_dir(name):
     root = os.environ.get("WBROWSER_PROFILE_ROOT") or os.path.join(
         os.path.expanduser("~"), ".wbrowser"
     )
+    # Windows Chrome under WSL keeps it on the Windows drive (launch.js says which).
+    win = "/mnt/c" + root
+    if not root.startswith("/mnt/") and os.path.isdir(os.path.join(win, name)):
+        root = win
     return os.path.join(root, name)
 
 
@@ -158,13 +231,20 @@ def list_all(with_accounts=False):
 
 def main(argv):
     if not argv:
-        sys.stderr.write("usage: browsers.py {resolve|add|list} [name]\n")
+        sys.stderr.write("usage: browsers.py {resolve|add|own|allowed|rule|list} [name]\n")
         return 2
     op = argv[0]
     if op == "resolve":
         return resolve(argv[1] if len(argv) > 1 else "")
     if op == "add":
-        return add(argv[1] if len(argv) > 1 else "")
+        return locked(add)(argv[1] if len(argv) > 1 else "")
+    if op == "own":
+        return locked(own)(argv[1] if len(argv) > 1 else "")
+    if op == "allowed":
+        return allowed(argv[1], argv[2] if len(argv) > 2 else "")
+    if op == "rule":
+        print("own" if own_rule() else "")
+        return 0
     if op == "list":
         return list_all(with_accounts="--accounts" in argv[1:])
     sys.stderr.write("unknown op %r\n" % op)
