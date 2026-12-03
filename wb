@@ -632,7 +632,8 @@ if not d.get('browser'):
     _cdp_up || { echo "❌ Chrome is not running"; exit 1; }
     WB_AGENT="$AGENT_NAME" WBROWSER_ENGINE="$ENGINE" python3 "$DIR/whoami.py" "$CDP" --verbose
     ;;
-  go|read|click|type|press|upload|console|errors|network|eval)
+  go)    _post "$(_json "$cmd" "$@")" | WB_EXPECT=goto _pretty ;;
+  read|click|type|press|upload|console|errors|network|eval)
           _post "$(_json "$cmd" "$@")" | _pretty ;;
   collect)
     # 🔴 Print the path and a 3-post preview, not the posts. A hundred posts echoed into

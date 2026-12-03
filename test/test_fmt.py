@@ -95,3 +95,17 @@ def test_the_header_alone_says_whether_you_are_seeing_all_of_it():
 def test_no_body_text_prints_no_text_line():
     out = run({"done": ["read"], "page": {"url": "https://e.com"}})
     assert "text(" not in out
+
+
+def test_a_go_that_did_not_go_fails_and_shows_the_reply():
+    # 🔴 Reported 2026-12-03: first-launch `wb go` exited 0 with no goto, and the next command
+    #    found no page. A go reply without `goto` in done must fail, not print nothing.
+    import os
+    env = {**os.environ, "WB_EXPECT": "goto"}
+    for reply in ({"done": []}, {"agent": "a", "tab": "main"}):
+        p = subprocess.run([sys.executable, str(FMT)], input=json.dumps(reply),
+                           capture_output=True, text=True, env=env)
+        assert p.returncode == 1 and "did not navigate" in p.stdout
+    ok = subprocess.run([sys.executable, str(FMT)], input=json.dumps({"done": ["goto https://e.com"]}),
+                        capture_output=True, text=True, env=env)
+    assert ok.returncode == 0 and "goto https://e.com" in ok.stdout

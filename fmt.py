@@ -4,7 +4,7 @@
 Left as an inline `python3 -c`, it breaks once shell quoting and f-string escaping
 get mixed together (it actually broke — 2026-08-23). Keeping it as a file removes that layer.
 """
-import json
+import json, os
 import sys
 
 
@@ -28,6 +28,17 @@ def main():
 
     if "error" in d:
         print("❌ " + str(d["error"]))
+        return 1
+
+    # 🔴 A `go` that did not go must not end as success. Reported 2026-12-03: on a first launch
+    #    `wb go` printed only the startup lines, exited 0, and the next `eval` found no page —
+    #    a reply with neither `goto` in done nor an error printed nothing at all here.
+    #    Say so, show what came back (so the cause can be read off it), and fail.
+    if os.environ.get("WB_EXPECT") == "goto" and not any(
+            str(x).startswith("goto ") for x in (d.get("done") or [])):
+        print("❌ go did not navigate — the engine answered without a goto and without an error. "
+              "Nothing was opened; run the same go again. The reply was:")
+        print(raw.strip()[:800])
         return 1
 
     up = d.get("upload") or {}

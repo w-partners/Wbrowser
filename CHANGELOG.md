@@ -5,6 +5,13 @@ has the detail.
 
 ---
 
+## 0.39.3 — 2026-12-03
+
+- 🔴 `wb go` that did not navigate now fails instead of passing. On a first launch a `go` could print only the
+  startup lines and exit 0 without opening the page, so the next command found no page. A `go` reply with no
+  `goto` and no error now prints `❌ go did not navigate`, shows what the engine answered, and exits 1 —
+  a script checking the exit code sees it, and the reply says where it went wrong.
+
 ## 0.39.2 — 2026-12-02
 
 - 🔒 What a password field holds no longer leaves the page. Chrome fills saved logins in by itself, and
