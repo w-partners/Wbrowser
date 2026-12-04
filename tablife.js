@@ -3,7 +3,7 @@
 // 🔵 The record is owners.js (Chrome's target ids), and closing goes over Chrome's HTTP endpoint, so
 //    this holds on both lanes and for tabs opened before this engine started.
 // 🔴 Only tabs on record are ever closed. A tab a person handed over (`wb take`) is given back, not
-//    closed; one the person asked to keep (`--keep`) stays; and the last tab in Chrome stays —
+//    closed; one the person asked to keep (`--keep`) stays for KEEP_MS; and the last tab in Chrome stays —
 //    closing it would quit the browser.
 // 🔴 While an agent's tabs are being closed its next command waits, so nothing is closed mid-command.
 const owners = require('./owners');
@@ -17,6 +17,10 @@ const minutes = (name, dflt) => {
 const IDLE_MS = minutes('WBROWSER_TAB_IDLE_MIN', 5);
 // Text typed and not sent yet, or a page that wants a person: somebody may be looking at it.
 const HOLD_MS = Math.max(IDLE_MS, minutes('WBROWSER_TAB_HOLD_MIN', 60));
+// 🔴 `--keep` used to mean for ever, and the only check is that the reason is 2+ characters, so
+//    an agent could keep any tab it liked and they piled up (master 2026-12-04: "agents keep
+//    adding tabs without end"). A kept tab now stays this long after it was kept, then goes.
+const KEEP_MS = Math.max(HOLD_MS, minutes('WBROWSER_TAB_KEEP_MIN', 60));
 
 const started = Date.now();
 const last = new Map();      // agent -> when its last command ended
@@ -65,7 +69,7 @@ async function ready(agent, tab, waitMs = 60000) {
 }
 
 // Close this agent's given tabs. Returns how many went. `evenKept`: the person is done with those too.
-async function shut(cdp, agent, ids, evenKept = false) {
+async function shut(cdp, agent, ids, evenKept = false, now = Date.now()) {
   if (!ids.length) return 0;
   const a = name(agent);
   let pages = (await getJSON(`${cdp}/json/list`)).filter((t) => t.type === 'page').map((t) => t.id);
@@ -73,7 +77,7 @@ async function shut(cdp, agent, ids, evenKept = false) {
   for (const id of ids) {
     const rec = owners.get(cdp, id);
     if (!rec || name(rec.agent) !== a) continue;
-    if (rec.keep && !evenKept && pages.includes(id)) continue;
+    if (!evenKept && pages.includes(id) && keptNow(rec, now)) continue;
     if (rec.taken) { owners.del(cdp, id); continue; }
     if (!pages.includes(id)) { owners.del(cdp, id); continue; }
     if (pages.length <= 1) continue;
@@ -86,15 +90,18 @@ async function shut(cdp, agent, ids, evenKept = false) {
   return n;
 }
 
+// A record without keptAt (kept before 0.40.0) counts as expired: there is no time to count from.
+function keptNow(rec, now = Date.now()) { return !!(rec && rec.keep && now - (rec.keptAt || 0) < KEEP_MS); }
+
 const tabsOf = (cdp, agent) => owners.idsOf(cdp, name(agent));
 
 // The agent says it is done. Null when another of its commands is running: that one is not cut off.
-async function finish(cdp, agent, evenKept = false) {
+async function finish(cdp, agent, evenKept = false, now = Date.now()) {
   const a = name(agent);
   if (busy.has(a)) return null;
   closing.set(a, (closing.get(a) || 0) + 1);
   try {
-    const n = await shut(cdp, a, tabsOf(cdp, a), evenKept);
+    const n = await shut(cdp, a, tabsOf(cdp, a), evenKept, now);
     holding.delete(a);
     return n;
   } finally {
@@ -107,11 +114,21 @@ async function sweep(cdp, now = Date.now()) {
   const out = [];
   const agents = new Set(Object.values(owners.load(cdp)).map((r) => name(r.agent)));
   for (const a of agents) {
+    // A kept tab whose keep ran out goes even while the agent works in another tab.
+    const ran = Object.entries(owners.load(cdp)).filter(([, r]) => name(r.agent) === a && r.keep && !keptNow(r, now) && !isBusy(a, r.tab)).map(([id]) => id);
+    let gone = 0;
+    if (ran.length) {
+      // Marked closing like finish(): a command starting on that tab now waits instead of losing it mid-way.
+      closing.set(a, (closing.get(a) || 0) + 1);
+      try { gone = await shut(cdp, a, ran.filter((id) => !isBusy(a, (owners.get(cdp, id) || {}).tab)), false, now); }
+      finally { if (closing.get(a) > 1) closing.set(a, closing.get(a) - 1); else closing.delete(a); }
+    }
+    if (gone) out.push({ agent: a, closed: gone, after: KEEP_MS });
     if (busy.has(a)) continue;
     // Not heard from since this engine started → it may have left unsent text, so the longer wait.
     const limit = holding.has(a) || !last.has(a) ? HOLD_MS : IDLE_MS;
     if (now - (last.get(a) || started) < limit) continue;
-    const n = await finish(cdp, a);
+    const n = await finish(cdp, a, false, now);
     if (n) { closedIdle.set(a, now); out.push({ agent: a, closed: n, after: limit }); }
   }
   return out;
@@ -125,4 +142,4 @@ const isHolding = (agent, now = Date.now()) => holding.has(name(agent)) || (!las
 const isBusy = (agent, tab) => !!(busy.get(name(agent)) || new Map()).get(tab);
 const quietFor = (now = Date.now()) => (busy.size || closing.size ? 0 : now - Math.max(started, ...last.values()));
 
-module.exports = { isHolding, isBusy, quietFor, begin, end, ready, shut, tabsOf, finish, sweep, closedNote, IDLE_MS, HOLD_MS };
+module.exports = { isHolding, isBusy, quietFor, begin, end, ready, shut, tabsOf, finish, sweep, closedNote, keptNow, IDLE_MS, HOLD_MS, KEEP_MS };

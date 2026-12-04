@@ -67,3 +67,34 @@ test('two input steps on one page are spaced, also when they arrive together', a
   await Promise.all([pace.gap('p'), pace.gap('p')]);
   assert.ok(Date.now() - t >= 2 * pace.GAP_MS[0] - 5);
 });
+
+test('posts on one site are spaced 10–15 min, whatever the text; short sends are not', () => {
+  const now = Date.now();
+  const long = (t) => at({ host: 'g.com', content: t.repeat(pace.POST_CHARS) });
+  pace.reserve(CDP, long('a'), 'send', { now });
+  assert.throws(() => pace.reserve(CDP, long('b'), 'send', { now: now + 5 * 60000, explicit: true }), (e) => e.status === 429);
+  pace.reserve(CDP, at({ host: 'g.com', content: 'short reply' }), 'send', { now: now + 60000 });
+  pace.reserve(CDP, long('c'), 'send', { now: now + pace.POST_GAP_MS[1] + 1000 });
+  assert.throws(() => pace.reserve(CDP, at({ host: 'h.com', content: 'x'.repeat(pace.POST_CHARS) }), 'send', { now, software: true }), (e) => e.status === 409);
+  pace.reserve(CDP, at({ host: 'h.com', content: 'short' }), 'send', { now, software: true });
+  // A chat message (Send button, or Enter) is not a post, however long.
+  pace.reserve(CDP, at({ host: 'g.com', label: 'Send', content: 'm'.repeat(pace.POST_CHARS) }), 'send', { now: now + 2000 });
+  pace.reserve(CDP, at({ host: 'g.com', key: true, label: '', content: 'k'.repeat(pace.POST_CHARS) }), 'send', { now: now + 3000 });
+  assert.strictEqual(pace.kindOf(at({ label: '발행' })), 'send');
+  assert.strictEqual(pace.kindOf(at({ label: '발행일', submit: false })), null);
+});
+
+test('going straight to a write page is refused; the site itself is not', () => {
+  assert.ok(pace.directWrite('https://blog.naver.com/PostWriteForm.naver?blogId=x'));
+  assert.ok(pace.directWrite('https://blog.naver.com/someone/postwrite'));
+  assert.ok(pace.directWrite('https://x.tistory.com/manage/newpost/'));
+  assert.ok(pace.directWrite('https://cafe.naver.com/ca-fe/cafes/1/articles/write'));
+  assert.strictEqual(pace.directWrite('https://blog.naver.com/someone'), null);
+  assert.strictEqual(pace.directWrite('https://www.naver.com/'), null);
+  assert.strictEqual(pace.directWrite('not a url'), null);
+  assert.ok(pace.directWrite('https://brunch.co.kr/write'));
+  assert.strictEqual(pace.directWrite('https://x.tistory.com/manage/posts'), null);
+  assert.strictEqual(pace.directWrite('https://x.tistory.com/manage/postsetting'), null);
+  assert.strictEqual(pace.directWrite('https://brunch.co.kr/writers'), null);
+  assert.strictEqual(pace.directWrite('https://example.com/?x=postwrite'), null);
+});

@@ -85,12 +85,21 @@ test('closing waits its turn: never under a running command, and a new command w
   life.end('c', 'other');
 });
 
-test('a tab the person asked to keep stays until it is closed on purpose', async () => {
-  set({ k1: { agent: 'k', tab: 'main', keep: 'leave the report open' }, k2: { agent: 'k', tab: 'b' } });
+test('a kept tab stays while the keep lasts, then goes — never for ever', async () => {
+  set({ k1: { agent: 'k', tab: 'main', keep: 'leave the report open', keptAt: Date.now() }, k2: { agent: 'k', tab: 'b' } });
   assert.strictEqual(await life.finish(base, 'k'), 1);
-  await life.sweep(base, Date.now() + 10 * life.HOLD_MS);
   assert.ok(live.has('k1') && owners.get(base, 'k1'));
   assert.strictEqual(await life.finish(base, 'k', true), 1);
+  set({ k3: { agent: 'k', tab: 'main', keep: 'leave it', keptAt: Date.now() } });
+  assert.strictEqual(await life.finish(base, 'k', false, Date.now() + life.KEEP_MS - MIN), 0);
+  assert.strictEqual(await life.finish(base, 'k', false, Date.now() + life.KEEP_MS + MIN), 1);
+  // Ran out while the agent keeps working in another tab: it still goes. No keptAt (kept before 0.40.0): expired.
+  set({ k4: { agent: 'w', tab: 'b', keep: 'x', keptAt: Date.now() }, k5: { agent: 'w', tab: 'main' }, k6: { agent: 'w', tab: 'c', keep: 'old' } });
+  await life.begin('w', 'main');
+  const swept = await life.sweep(base, Date.now() + life.KEEP_MS + MIN);
+  assert.deepStrictEqual(swept.map((g) => g.closed), [2]);
+  assert.ok(live.has('k5') && !live.has('k4') && !live.has('k6'));
+  life.end('w', 'main');
 });
 
 test('another agent\'s tab is not closed, and a close Chrome refuses is not counted', async () => {

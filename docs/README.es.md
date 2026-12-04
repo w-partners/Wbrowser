@@ -562,6 +562,9 @@ Esta herramienta controla un navegador que contiene **todas tus sesiones**. Trá
 > 🔵 **Siempre a ritmo humano.** Las acciones en una página van separadas 0,8–2,5 s; lo que se envía desde una página
 > (una publicación, un mensaje, un pago) sale no antes de 30–45 s después de cargarla; el mismo contenido no se envía dos veces
 > desde la misma página en 10 minutos salvo con una clave `--idem` nueva. No hay interruptor para apagarlo.
+> Las publicaciones (300+ caracteres enviados) en un sitio van separadas 10–15 minutos sea cual sea el texto; un `go` directo a una
+> página de escritura (blog/café de Naver, Tistory, Brunch) se rechaza: abre el sitio y pulsa Escribir; un navegador que dibuja por
+> software (headless) no puede publicar. `--keep` dura 60 minutos y luego la pestaña se cierra.
 > `eval` solo lee: se rechaza el código que hace clic, rellena o envía. Mira el texto del código, así que no detiene el que se oculta a propósito.
 
 ---

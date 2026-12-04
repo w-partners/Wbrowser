@@ -20,3 +20,8 @@ test('software rendering and an unmet timezone or language are said', () => {
   assert.match(fp.compare({ ...A, renderer: 'Google SwiftShader' }, null).join(), /in software/);
   assert.match(fp.compare(A, null, { tz: 'UTC', lang: 'en-US' }).join(), /WBROWSER_TZ.*WBROWSER_LANG/);
 });
+
+test('no WebGL and software WebGL are the same thing: no real GPU', () => {
+  assert.ok(fp.software({ renderer: 'none' }) && fp.software({ renderer: 'ANGLE (Google, SwiftShader Device)' }));
+  assert.ok(!fp.software({ renderer: 'ANGLE (NVIDIA GeForce RTX 3060)' }) && !fp.software(null));
+});

@@ -967,7 +967,7 @@ async function reapAgentTabs(ctx, agent) {
     const rec = tid && owners.get(CDP, tid);
     // 🔴 not opened by us and not on record → not an agent tab → leave it
     if (!openedPages.has(p) && !rec) continue;
-    if (rec && (rec.taken || rec.keep || rec.agent !== (agent || ''))) continue;
+    if (rec && (rec.taken || tablife.keptNow(rec) || rec.agent !== (agent || ''))) continue;
     // A page that did not answer is not known to be blank, so it is only ever capped, never
     // closed as dead.
     marked.push({ page: p, id: tabIds.get(p) || 0, blank: !!info && (info.url || '') === 'about:blank' });
@@ -1184,7 +1184,7 @@ async function recordOwner(page, agent, tabName, taken = false) {
   // A tab a person handed over stays marked so: it is given back, never closed.
   const was = owners.get(CDP, tid);
   owners.set(CDP, tid, { agent: agent || '', tab: tabName, id: idOf(page), ...(taken || (was && was.taken) ? { taken: true } : {}),
-    ...(was && was.keep && was.agent === (agent || '') ? { keep: was.keep } : {}) });
+    ...(was && was.keep && was.agent === (agent || '') ? { keep: was.keep, keptAt: was.keptAt } : {}) });
   adoptPopups(page);
   return true;
 }
@@ -1294,7 +1294,9 @@ const pressesSend = (key) => isSpace(key) || (/(^|\+)enter$/i.test(key) && !/shi
 // `plainEnter`: in a text box it may only make a new line, which is found out after the press.
 async function sendPaced(cmd, probe, done, press, plainEnter) {
   const p = await probe();
-  const s = await pace.beforeSend(CDP, p, { explicit: cmd.idem != null });
+  // 🔴 Unknown (the fingerprint probe did not answer) is said, not read as "fine".
+  if (!machine) done.push('renderer not checked — whether this browser draws in software is unknown');
+  const s = await pace.beforeSend(CDP, p, { explicit: cmd.idem != null, software: !!machine && fingerprint.software(machine.seen) });
   if (s.waited) done.push(`waited ${Math.round(s.waited / 1000)}s on the page before sending`);
   let pressed = false;
   let out;
@@ -1725,8 +1727,8 @@ async function finishTabs(agent, how) {
 // A person asked for this tab to stay (`--keep "what they said"`): recorded with their words.
 async function keepTab(cmd, tab, out) {
   const recs = Object.entries(owners.load(CDP)).filter(([, r]) => r.agent === (cmd.agent || '') && r.tab === tab);
-  for (const [id, r] of recs) owners.set(CDP, id, { ...r, keep: cmd.keep });
-  if (recs.length) out.kept = cmd.keep;
+  for (const [id, r] of recs) owners.set(CDP, id, { ...r, keep: cmd.keep, keptAt: Date.now() });
+  if (recs.length) out.kept = `${cmd.keep} (for ${tablife.KEEP_MS / 60000} min, then it closes once unused)`;
   else out.notKept = 'this tab is not on record, so it was not marked to stay open';
 }
 
@@ -1763,6 +1765,10 @@ async function act(cmd) {
     throw err;
   }
   if (cmd.eval) evalguard.refuse(cmd.eval);         // before anything in the command runs, on either lane
+  if (cmd.goto) {
+    const why = pace.directWrite(cmd.goto);
+    if (why) throw Object.assign(new Error(why), { status: 400 });
+  }
   if (cmd.upload && (typeof cmd.upload.selector !== 'string' || !Array.isArray(cmd.upload.files))) {
     const err = new Error('upload: expected {"selector": "input[type=file]", "files": ["/absolute/path"]}');
     err.status = 400;

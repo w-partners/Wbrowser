@@ -13,6 +13,16 @@ const { KINDS } = require('./sensitiveaction');
 const GAP_MS = [800, 2500];           // between two input steps on one page
 const DWELL_MS = [30000, 45000];      // between a page loading and something being sent from it
 const REPEAT_MS = 10 * 60000;         // the same content again within this → refused
+// 🔴 A post (a long text sent) on one site, then another within minutes, is the pattern sites act
+//    on — the guideline asks 10 min+ between posts with a random spread. This held only for cron
+//    jobs; an agent's own commands could post every 30s with different text. Now every lane.
+// 🔵 ponytail: "a post" = a send carrying POST_CHARS+ of text; short replies and chat lines pass.
+const POST_CHARS = 300;
+// A post is published with a Post/Publish button; Send/Enter in a chat box is a message, not a post.
+// 🔵 ponytail: Korean/Chinese labels must be the whole label (발행일 is a date, not a button). A post sent
+//    with a key (Ctrl+Enter) is not seen as one — the probe cannot tell which key; add when a site does that.
+const POST_LABEL = /\b(post|publish|tweet)\b|^\s*(게시|발행|등록|올리기|발행하기|게시하기|등록하기|글\s*등록|发布|发表|publicar)\s*$/i;
+const POST_GAP_MS = [10 * 60000, 15 * 60000];
 const MAX_PER_DAY = (() => {
   const raw = process.env.WBROWSER_DAILY_SUBMITS;
   if (raw === undefined || raw === '') return 100;
@@ -98,7 +108,7 @@ function kindOf(p) {
   if (p.key) return p.body ? 'send' : null;
   if (/code|otp|코드|인증|验证码|código/i.test(p.label)) return null;       // "send me a code"
   if (says(p.label, 'pay') && !p.link) return 'pay';
-  if (says(p.label, 'send') && p.content) return 'send';
+  if ((says(p.label, 'send') || (POST_LABEL.test(p.label) && p.label.length <= 40)) && p.content) return 'send';
   return p.submit && p.body ? 'send' : null;
 }
 
@@ -125,10 +135,20 @@ const refuse = (status, msg) => { const e = new Error(msg); e.status = status; t
 
 // Record one submission, or refuse it. Synchronous load→save: two commands cannot both pass.
 // The content is kept only as a hash. Returns undo(), for a press that turned out to send nothing.
-function reserve(cdpBase, p, kind, { explicit = false, now = Date.now(), max = MAX_PER_DAY } = {}) {
+function reserve(cdpBase, p, kind, { explicit = false, now = Date.now(), max = MAX_PER_DAY, software: opts_software = false } = {}) {
   const f = fileFor(cdpBase);
   const list = load(f).filter((r) => now - r.at < 2 * 86400000);
   const hash = crypto.createHash('sha256').update(JSON.stringify([kind, p.page, p.content || p.body, kind === 'pay' ? [p.label, p.nth] : 0])).digest('hex');
+  const post = kind === 'send' && !p.key && POST_LABEL.test(p.label || '') && String(p.content || p.body || '').length >= POST_CHARS;
+  if (post && opts_software) {
+    refuse(409, 'not pressed — this browser draws in software (headless / SwiftShader), and a post from it is '
+      + 'an easy tell. Post from a normal (headed) browser with a real GPU.');
+  }
+  const prev = post && list.filter((r) => r.host === p.host && r.nextAt > now).sort((x, y) => x.nextAt - y.nextAt).pop();
+  if (prev) {
+    refuse(429, `not pressed — the last post on ${p.host} was ${Math.round((now - prev.at) / 60000)} min ago; `
+      + `posts on one site are spaced 10–15 min apart. Send it after ${new Date(prev.nextAt).toLocaleTimeString('sv')}.`);
+  }
   const same = list.find((r) => r.hash === hash && now - r.at < REPEAT_MS);
   if (same && !explicit) {
     refuse(409, `not pressed — the same content was already sent from this page ${Math.round((now - same.at) / 1000)}s ago. `
@@ -138,7 +158,7 @@ function reserve(cdpBase, p, kind, { explicit = false, now = Date.now(), max = M
   if (today >= max) {
     refuse(429, `not pressed — ${today} submissions on ${p.host} today from this browser, the daily limit (WBROWSER_DAILY_SUBMITS=${max}).`);
   }
-  const rec = { id: crypto.randomUUID(), at: now, host: p.host, hash };
+  const rec = { id: crypto.randomUUID(), at: now, host: p.host, hash, ...(post ? { nextAt: now + human.rand(...POST_GAP_MS) } : {}) };
   save(f, [...list, rec]);
   return () => save(f, load(f).filter((r) => r.id !== rec.id));
 }
@@ -154,4 +174,21 @@ async function beforeSend(cdpBase, p, opts = {}) {
   return { kind, undo, waited };
 }
 
-module.exports = { gap, done, onKey, probe, kindOf, reserve, beforeSend, fileFor, GAP_MS, DWELL_MS, REPEAT_MS, MAX_PER_DAY };
+// 🔴 Going straight to a site's write page skips the way a person gets there (home → own blog →
+//    the Write button) — the guideline's first rule for posting. Refused on goto; click Write.
+// 🔵 ponytail: a list of known write pages; add a site here when an agent posts somewhere new.
+const WRITE_PAGES = [
+  [/(^|\.)blog\.naver\.com$/i, /postwrite|goblogwrite/i],
+  [/(^|\.)cafe\.naver\.com$/i, /articlewrite|\/articles\/write/i],
+  [/(^|\.)tistory\.com$/i, /\/manage\/(newpost|post)(\/|$)/i],
+  [/(^|\.)brunch\.co\.kr$/i, /^\/write(\/|$)/i],
+];
+function directWrite(url) {
+  let u;
+  try { u = new URL(url); } catch { return null; }
+  if (!WRITE_PAGES.some(([h, pth]) => h.test(u.hostname) && pth.test(u.pathname))) return null;
+  return `not opened — ${u.hostname}${u.pathname} is a write page, and going straight there is what a person never does. `
+    + 'Open the site (or your blog) first and click its Write button.';
+}
+
+module.exports = { directWrite, POST_CHARS, POST_GAP_MS, gap, done, onKey, probe, kindOf, reserve, beforeSend, fileFor, GAP_MS, DWELL_MS, REPEAT_MS, MAX_PER_DAY };

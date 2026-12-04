@@ -5,6 +5,18 @@ has the detail.
 
 ---
 
+## 0.40.0 — 2026-12-04
+
+- 🔴 Posts on one site are spaced 10–15 minutes apart, on every command. Before, only cron jobs were
+  spaced; a command could post every 30 seconds as long as the text changed. A send carrying 300 or more
+  characters now waits for the last post on that site plus a random 10–15 minutes, and the 429 says when it
+  may go. Short replies and chat lines are not affected.
+- 🔴 `go` straight to a write page is refused — Naver blog (`PostWriteForm`, `postwrite`), Naver cafe write,
+  Tistory `/manage/newpost`, Brunch `/write`. A person opens the site and clicks Write; do the same.
+- 🔴 A browser that draws in software (headless, SwiftShader) cannot post: sites read that as a bot.
+- 🔵 `--keep` no longer keeps a tab for ever. It lasts 60 minutes (`WBROWSER_TAB_KEEP_MIN`, up to 120),
+  then the tab closes once it is unused. Kept tabs that never closed were one way tabs piled up.
+
 ## 0.39.3 — 2026-12-03
 
 - 🔴 `wb go` that did not navigate now fails instead of passing. On a first launch a `go` could print only the

@@ -22,12 +22,14 @@ function probe() {
 }
 
 const FIELDS = ['timezone', 'languages', 'platform', 'renderer'];
+// No WebGL at all, or WebGL drawn on the CPU: either way, no real GPU (headless).
+const software = (seen) => !!seen && (seen.renderer === 'none' || SOFTWARE.test(seen.renderer));
 const SOFTWARE = /swiftshader|llvmpipe|softpipe|software|basic render/i;
 
 // The warnings for what was observed. `before` is the record of earlier runs, or null.
 function compare(seen, before, want = {}) {
   const w = [];
-  if (seen.renderer === 'none' || SOFTWARE.test(seen.renderer)) w.push(`WebGL is drawn in software (${seen.renderer}) — sites can read that`);
+  if (software(seen)) w.push(`WebGL is drawn in software (${seen.renderer}) — sites can read that`);
   if (want.tz && seen.timezone !== want.tz) w.push(`timezone is ${seen.timezone}, WBROWSER_TZ asks for ${want.tz} — set the system's timezone and restart Chrome`);
   if (want.lang && seen.languages.split(',')[0] !== want.lang) w.push(`language is ${seen.languages}, WBROWSER_LANG asks for ${want.lang} — restart Chrome`);
   if (before) for (const f of FIELDS) if (before[f] !== seen[f]) w.push(`${f} changed: ${before[f]} → ${seen[f]}`);
@@ -57,4 +59,4 @@ function check(cdpBase, seen) {
   return { seen, warnings };
 }
 
-module.exports = { probe, compare, check, fileFor };
+module.exports = { probe, compare, check, fileFor, software };

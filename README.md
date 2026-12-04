@@ -724,6 +724,9 @@ This tool drives a browser that holds **all your logins**. Treat it accordingly.
 > 🔵 **Paced, always.** Input steps on a page are 0.8–2.5s apart; something sent from a page (a post,
 > a message, a payment) goes out no sooner than 30–45s after the page loaded; the same content is not sent
 > from the same page twice within 10 minutes unless you pass a new `--idem` key. There is no switch to turn this off.
+> Posts (300+ characters sent) on one site are 10–15 minutes apart whatever the text; `go` straight to a write page
+> (Naver blog/cafe, Tistory, Brunch) is refused — open the site and click Write; a browser drawing in software
+> (headless) cannot post. `--keep` lasts 60 minutes, then the tab closes.
 > `eval` reads only: code that clicks, fills or submits is refused. That check reads the code's text, so it stops
 > the ordinary shortcut, not code written to hide itself.
 

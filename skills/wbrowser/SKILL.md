@@ -153,6 +153,12 @@ than 30–45s after the page loaded (the command waits — do not resend); the s
 within 10 minutes is refused with 409: look whether it went through, and only then repeat it with a new
 `--idem` key. 429 means the site's daily limit (`WBROWSER_DAILY_SUBMITS`, 100).
 
+🔴 **Posts are spaced, write pages are reached by clicking (0.40.0).** A post (300+ characters sent) on
+one site waits 10–15 min after the last one there, whatever the text — 429 says when; wait, do not
+reword. `go` straight to a write page (Naver blog `PostWriteForm`/`postwrite`, cafe write, Tistory
+`/manage/newpost`, Brunch `/write`) is refused: open the site and click its Write button. A browser
+drawing in software (headless / SwiftShader) cannot post. `--keep` now lasts 60 min, then the tab closes.
+
 🔵 **`wb upload '<input[type=file]>' photo.jpg`** — one file at a time, photo metadata removed from a copy.
 HEIC/AVIF/TIFF are refused (convert first); video and other files go in as they are.
 
