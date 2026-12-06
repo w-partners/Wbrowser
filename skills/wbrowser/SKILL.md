@@ -130,8 +130,8 @@ wb type '<selector>' 'the text'
 (`= 'text'` or `(empty)`), so verifying is one command, not a hand-written `eval`.
 
 🔴 **Input is always human-paced — there is no off switch.** Clicks travel a curved path and are held briefly;
-keys are 35–140ms apart at random, with pauses and the odd backspaced slip; `go` is followed by a small pointer drift and scroll. So
-a click takes about half a second and 100 characters take about 10 seconds — that is
+each key is held 45–110ms and keys are 35–145ms apart (log-normal), with pauses after punctuation and between paragraphs, Hangul composed through the IME, and the odd backspaced slip — long text is never sped up; `go` is followed by a small pointer drift and scroll. So
+a click takes about half a second and 100 latin characters take about 15–20 seconds and 100 Hangul characters 45+ (the client limit grows with the text) — that is
 expected, not a hang. A `go` to an `m.` host presents the tab as a phone; other hosts turn
 it back. Outbound IP comes from `WBROWSER_PROXY` if set at Chrome start (`wb status` shows
 it). `type --fast` and a fixed `delay` are refused with 400; send the command without them.

@@ -539,14 +539,14 @@ Esta herramienta controla un navegador que contiene **todas tus sesiones**. Trá
 | `WBROWSER_NOTES` | — | Directorio para registros de trabajo (opcional) |
 
 > 🔵 **Cómo maneja una página, por defecto.** Un clic recorre una trayectoria curva hasta un
-> punto dentro del elemento y se mantiene un instante, como una mano; `type` separa las teclas
-> 35–140 ms al azar, hace una pausa al final de cada frase, de vez en cuando pulsa una tecla vecina
+> punto dentro del elemento y se mantiene un instante, como una mano; `type` mantiene cada tecla
+> 45–110 ms y las separa 35–145 ms (log-normal, nunca a ritmo fijo ni acelerado en textos largos), hace pausas tras la puntuación y entre párrafos, compone el coreano por el IME (ㅎ → 하 → 한), de vez en cuando pulsa una tecla vecina
 > y la borra (nunca en un campo de contraseña) y al final comprueba que el campo contiene
 > exactamente el texto (también coreano); si no, lo reescribe una vez y si no, falla con 422; tras `go`, el puntero se desplaza y la página baja un poco y vuelve.
 > Un `go` a un host `m.` (p. ej. `m.example.com`) presenta la pestaña como un móvil — agente de
 > usuario, client hints, viewport, táctil — antes de que salga la petición; otro host la devuelve.
 > En un navegador headless se quita la marca `HeadlessChrome` de lo que ven las páginas.
-> Siempre activo, sin interruptor (`type --fast` se rechaza): un clic ~0,5 s, 100 caracteres ~10 s.
+> Siempre activo, sin interruptor (`type --fast` se rechaza): un clic ~0,5 s, 100 caracteres latinos ~15–20 s, 100 coreanos 45 s o más.
 > Los elementos fuera de pantalla se alcanzan con la rueda del ratón, y solo se escribe en una
 > pestaña visible (una de fondo se trae al frente; una ventana minimizada se rechaza con 409).
 >

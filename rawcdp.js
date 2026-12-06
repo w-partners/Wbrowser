@@ -14,6 +14,15 @@
 
 const http = require('http');
 const human = require('./human');
+const secretfield = require('./secretfield');
+// US-layout punctuation → [code, keyCode, shifted]. ponytail: US layout only, as playwright's lane.
+const PUNCT = {};
+for (const [plain, shifted, code, vk] of [[';', ':', 'Semicolon', 186], ['=', '+', 'Equal', 187], [',', '<', 'Comma', 188], ['-', '_', 'Minus', 189],
+  ['.', '>', 'Period', 190], ['/', '?', 'Slash', 191], ['`', '~', 'Backquote', 192], ['[', '{', 'BracketLeft', 219],
+  ['\\', '|', 'Backslash', 220], [']', '}', 'BracketRight', 221], ["'", '"', 'Quote', 222]]) {
+  PUNCT[plain] = [code, vk, false]; PUNCT[shifted] = [code, vk, true];
+}
+[...')!@#$%^&*('].forEach((c, d) => { PUNCT[c] = [`Digit${d}`, 48 + d, true]; });
 const owners = require('./owners');
 
 function getJSON(url) {
@@ -261,9 +270,9 @@ class RawCDP {
     }
     const [name, code, ch] = CODES[last.toLowerCase()] || [last, /^[a-z0-9]$/i.test(last) ? last.toUpperCase().charCodeAt(0) : 0, last.length === 1 ? last : undefined];
     const text = modifiers & 7 ? undefined : ch;
-    await human.sleep(human.keyDelay());
+    await human.sleep(human.flight());
     await this.send('Input.dispatchKeyEvent', { type: text ? 'keyDown' : 'rawKeyDown', key: name, windowsVirtualKeyCode: code, modifiers, ...(text ? { text } : {}), ...((modifiers & 6) && last.toLowerCase() === 'a' ? { commands: ['selectAll'] } : {}) });
-    await human.sleep(human.holdDelay());
+    await human.sleep(human.dwell());
     await this.send('Input.dispatchKeyEvent', { type: 'keyUp', key: name, windowsVirtualKeyCode: code, modifiers });
   }
 
@@ -381,7 +390,7 @@ class RawCDP {
     const st = () => this.evaluate(`(function(){var n=${EL}; if(!n) return null; var r=n.getBoundingClientRect();
       return {y:r.top+r.height/2, h:innerHeight, w:innerWidth, v:('value' in n)?n.value:(n.innerText||''), rich:!('value' in n),
         field:('value' in n)||n.isContentEditable, max:n.maxLength>0?n.maxLength:0,
-        typo:!('value' in n)||n.tagName==='TEXTAREA'||['text','search',''].indexOf((n.getAttribute('type')||'').toLowerCase())>=0};})()`);
+        secret:(${secretfield.isSecret})(n), typo:!('value' in n)||n.tagName==='TEXTAREA'||['text','search',''].indexOf((n.getAttribute('type')||'').toLowerCase())>=0};})()`);
     let s = await st();
     if (!s || !s.field) throw Object.assign(new Error(`rawcdp type: ${sel ? `no field matches ${selector}` : 'nothing that takes text has focus'}`), { status: 422 });
     // Off screen → the wheel first, as a hand would; then focus.
@@ -396,28 +405,47 @@ class RawCDP {
     if (sel) await this.evaluate(`${EL}.focus()`);
     onInput();
     const key = async (k, code, modifiers = 0) => {
-      await this.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: k, windowsVirtualKeyCode: code, modifiers, ...(modifiers && k === 'a' ? { commands: ['selectAll'] } : {}) });
-      await human.sleep(human.holdDelay());
-      await this.send('Input.dispatchKeyEvent', { type: 'keyUp', key: k, windowsVirtualKeyCode: code, modifiers });
-      await human.sleep(human.keyDelay(str.length));
-    };
-    const put = async (ch) => {
-      // A letter, digit or space is a key on every layout; anything else has no one key and goes in as text.
-      if (/^[a-z0-9 ]$/i.test(ch)) {
-        const code = ch.toUpperCase().charCodeAt(0);
-        const mod = /[A-Z]/.test(ch) ? 8 : 0;
-        await this.send('Input.dispatchKeyEvent', { type: 'keyDown', key: ch, text: ch, windowsVirtualKeyCode: code, modifiers: mod });
-        await this.send('Input.dispatchKeyEvent', { type: 'keyUp', key: ch, windowsVirtualKeyCode: code, modifiers: mod });
-      } else await this.send('Input.insertText', { text: ch });
+      const name = k.length === 1 ? `Key${k.toUpperCase()}` : k;
+      await this.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: k, code: name, windowsVirtualKeyCode: code, modifiers, ...(modifiers && k === 'a' ? { commands: ['selectAll'] } : {}) });
+      await human.sleep(human.dwell());
+      await this.send('Input.dispatchKeyEvent', { type: 'keyUp', key: k, code: name, windowsVirtualKeyCode: code, modifiers });
+      await human.sleep(human.flight());
     };
     if (s.v) { await key('a', 65, 2); await key('Backspace', 8); }
-    const typoOk = s.typo && !s.max;
-    for (const ch of str) {
-      const slip = typoOk ? human.typoFor(ch, str.length) : null;
-      if (slip) { await put(slip); await human.sleep(human.rand(120, 350)); await key('Backspace', 8); }
-      await put(ch);
-      await human.sleep(human.keyDelay(str.length) + human.pauseAfter(ch, str.length));
-    }
+    const proc = (type) => this.send('Input.dispatchKeyEvent', { type, key: 'Process', code: '', windowsVirtualKeyCode: 229 });
+    await human.typeText(str, {
+      // A letter, digit or space is a key on every layout; anything else has no one key and goes in as text.
+      key: async (ch, hold) => {
+        if (ch === 'Backspace') {
+          await this.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8 });
+          await human.sleep(hold);
+          await this.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8 });
+        } else if (/^[a-z0-9 ]$/i.test(ch)) {
+          const code = ch.toUpperCase().charCodeAt(0);
+          const mod = /[A-Z]/.test(ch) ? 8 : 0;
+          const name = ch === ' ' ? 'Space' : /[0-9]/.test(ch) ? `Digit${ch}` : `Key${ch.toUpperCase()}`;
+          await this.send('Input.dispatchKeyEvent', { type: 'keyDown', key: ch, code: name, text: ch, windowsVirtualKeyCode: code, modifiers: mod });
+          await human.sleep(hold);
+          await this.send('Input.dispatchKeyEvent', { type: 'keyUp', key: ch, code: name, windowsVirtualKeyCode: code, modifiers: mod });
+        } else if (PUNCT[ch]) {
+          // Punctuation: the US-layout key that makes it (Shift held where a hand would).
+          const [code, vk, shift] = PUNCT[ch];
+          const mod = shift ? 8 : 0;
+          await this.send('Input.dispatchKeyEvent', { type: 'keyDown', key: ch, code, text: ch, windowsVirtualKeyCode: vk, modifiers: mod });
+          await human.sleep(hold);
+          await this.send('Input.dispatchKeyEvent', { type: 'keyUp', key: ch, code, windowsVirtualKeyCode: vk, modifiers: mod });
+        } else await this.send('Input.insertText', { text: ch });
+      },
+      // Hangul through the IME (composition start → update → commit), as in the main lane.
+      // Not in a password field — browsers turn the IME off there.
+      compose: s.secret ? null : async (t, hold) => {
+        await proc('rawKeyDown');
+        await this.send('Input.imeSetComposition', { text: t, selectionStart: t.length, selectionEnd: t.length });
+        await human.sleep(hold);
+        await proc('keyUp');
+      },
+      commit: (t) => this.send('Input.insertText', { text: t }),
+    }, { typos: !!(s.typo && !s.max && !s.secret) });
     // 🔴 Read it back (same rule as the main lane): what follows must not submit the wrong text.
     const nfc = (t) => String(t).normalize('NFC').replace(/\r\n/g, '\n');
     const flat = (t) => nfc(t).replace(/\s+/g, ' ').trim();

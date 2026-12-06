@@ -5,6 +5,26 @@ has the detail.
 
 ---
 
+## 0.41.0 — 2026-12-06
+
+- 🔴 Typing follows the measured shape of a hand. Each key is now **held** 45–110ms and the gap to
+  the next key is 35–145ms, drawn separately from a log-normal (most keys near the middle, a thin tail
+  of slow ones). Before, the gap was a flat uniform 35–140ms and a typed character was pressed and
+  released in the same instant — no hold at all on either lane.
+- 🔴 Long text is no longer sped up. Past ~340 characters the old spacing tightened to fit 30 seconds,
+  with pauses and slips switched off — 5,000 characters went in at ~6ms a key. Now long text takes as
+  long as a person takes, and `wb`, the MCP server and cron jobs wait accordingly (their limit grows by 1s a
+  character). Expect ~15–20s per 100 latin characters and 45s+ per 100 Hangul characters.
+- 🔴 Hangul goes through the IME the way a Korean keyboard does: composition start → update
+  (ㅎ → 하 → 한) → commit, with a key-229 press per step, instead of a pasted character. A slip is now
+  possible in Hangul too (a wrong final, backspaced inside the composition). Not in password fields.
+  Known: Chrome reports the closing `compositionend` with `isTrusted: false` on every DevTools commit
+  path tried; start and updates are trusted.
+- Pauses: 250–750ms after punctuation or a line break, 1.5–4s between paragraphs (a blank line).
+- The raw-CDP lane now presses punctuation as real held keys (US-layout `code`/`keyCode`, Shift where
+  needed) instead of inserting text, gives letters, digits and Backspace their `code`, and never slips
+  in a password field. CRLF line endings are one Enter.
+
 ## 0.40.0 — 2026-12-04
 
 - 🔴 Posts on one site are spaced 10–15 minutes apart, on every command. Before, only cron jobs were

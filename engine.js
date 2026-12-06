@@ -136,12 +136,12 @@ const unreadable = () => {
   err.status = 422;
   return err;
 };
-const nfc = (t) => String(t || '').normalize('NFC');
+const nfc = (t) => String(t || '').normalize('NFC').replace(/\r\n?/g, '\n');
 const spaced = (t) => nfc(t).replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
 const holds = (got, want, rich) => (rich ? spaced(got).includes(spaced(want)) : nfc(got) === nfc(want));
 
 // Focus, clear with keys (select-all + Backspace, as a person would), then type with human
-// spacing. Returns a note when long text forced tighter spacing.
+// rhythm (human.typeText). Returns notes about what the field did with the text.
 async function humanType(page, field, text, onInput) {
   await ensureVisible(page);
   // 🔴 Bring it into view and focus it — do not click. A field below the fold is
@@ -163,29 +163,43 @@ async function humanType(page, field, text, onInput) {
   const clear = async () => {
     const has = await field.evaluate((n) => (('value' in n) ? n.value : n.textContent || '').length > 0).catch(() => true);
     if (!has) return;
-    await page.keyboard.press('ControlOrMeta+A');
-    await human.sleep(human.keyDelay());
-    await page.keyboard.press('Backspace');
-    await human.sleep(human.keyDelay());
+    await page.keyboard.press('ControlOrMeta+A', { delay: human.dwell() });
+    await human.sleep(human.flight());
+    await page.keyboard.press('Backspace', { delay: human.dwell() });
+    await human.sleep(human.flight());
   };
   if (onInput) onInput();                          // clearing with keys already changes the field
   await clear();
   const str = String(text == null ? '' : text);
-  for (const ch of str) {
-    // Now and then a neighbouring key, noticed and backspaced — never in a password field.
-    // Not in a maxlength field either: a full field refuses the slip, and the Backspace
-    // then eats a character that was right.
-    const typo = kind.secret || !kind.plain || kind.maxLength ? null : human.typoFor(ch, str.length);
-    if (typo) {
-      await page.keyboard.type(typo);
-      await human.sleep(human.rand(120, 350));
-      await page.keyboard.press('Backspace');
-      await human.sleep(human.keyDelay(str.length));
-    }
-    await page.keyboard.type(ch);
-    await human.sleep(human.keyDelay(str.length) + human.pauseAfter(ch, str.length));
+  // 🔴 Hangul goes through the IME the way a Korean keyboard does it — composition start →
+  //    update (ㅎ → 하 → 한) → commit — not as a pasted character. Not in a password field
+  //    (browsers turn the IME off there).
+  // 🔴 No silent fallback: if the IME session cannot be opened, the reply says so.
+  let cdp = null;
+  if (!kind.secret && human.hasHangul(str)) {
+    cdp = await page.context().newCDPSession(page).catch((e) => { notes.push(`Hangul typed without IME composition (${e.message})`); return null; });
   }
-  if (human.tightened(str.length)) notes.push('long text: keys spaced closer to finish in ~30s');
+  const PRINTABLE = /^[\x20-\x7e]$/;
+  const NAMED = { '\n': 'Enter', '\t': 'Tab', Backspace: 'Backspace' };
+  try {
+    await human.typeText(str, {
+      key: async (ch, hold) => {
+        const k = NAMED[ch] || ch;
+        if (!NAMED[ch] && !PRINTABLE.test(k)) { await page.keyboard.insertText(ch); return; }
+        await page.keyboard.down(k); await human.sleep(hold); await page.keyboard.up(k);
+      },
+      compose: cdp && (async (t, hold) => {
+        await cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Process', code: '', windowsVirtualKeyCode: 229 });
+        await cdp.send('Input.imeSetComposition', { text: t, selectionStart: t.length, selectionEnd: t.length });
+        await human.sleep(hold);
+        await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Process', code: '', windowsVirtualKeyCode: 229 });
+      }),
+      commit: (t) => cdp.send('Input.insertText', { text: t }),
+    // Typos only where free text goes: a slip in a number/email/tel/url field can be refused
+    // by the field, and the Backspace then eats a character that was right. Never in a
+    // password field; not in a maxlength field either (a full field refuses the slip).
+    }, { typos: !kind.secret && kind.plain && !kind.maxLength });
+  } finally { if (cdp) await cdp.detach().catch(() => {}); }
   // 🔴 Check it landed. One retry with text inserted straight into the field (no key events,
   //    so no IME in the way), character by character at the same spacing; still wrong → fail,
   //    so a press Enter later in the same command cannot submit the wrong text.
@@ -200,7 +214,7 @@ async function humanType(page, field, text, onInput) {
     await clear();
     for (const ch of str) {
       await page.keyboard.insertText(ch);
-      await human.sleep(human.keyDelay(str.length));
+      await human.sleep(human.flight());
     }
     const got = await fieldText(field);
     if (got === null) throw unreadable();
@@ -1779,7 +1793,7 @@ async function act(cmd) {
   //    before a goto or click in the same command has already acted.
   if (cmd.type && typeof cmd.type === 'object' && (cmd.type.fast || cmd.type.delay != null)) {
     const err = new Error(`type: ${cmd.type.fast ? '--fast' : 'delay'} is no longer available — every keystroke `
-      + 'is human-paced (35–140ms, tightened for long text). Send the same command without it.');
+      + 'is human-paced (held 45–110ms, spaced 35–145ms, with pauses). Send the same command without it.');
     err.status = 400;
     throw err;
   }
@@ -2270,13 +2284,13 @@ async function act(cmd) {
     //    a single character instead of the field.
     const keys = String(cmd.press).split('+');
     const norm = keys.map((k, i) => (i === keys.length - 1 && k.length === 1 ? k.toUpperCase() : k)).join('+');
-    // 🔵 Human timing here too: a beat before, and the key held 40–120ms (human.js).
+    // 🔵 Human timing here too: a beat before, and the key held 45–110ms (human.js).
     await ensureVisible(page);
     await pace.gap(paceKey);
     const hit = async (on) => {
-      await human.sleep(human.keyDelay());
+      await human.sleep(human.flight());
       on();
-      await page.keyboard.press(norm, { delay: human.holdDelay() });
+      await page.keyboard.press(norm, { delay: human.dwell() });
     };
     if (pressesSend(cmd.press)) {
       await sendPaced(cmd, async () => pace.onKey(await page.evaluate(pace.probe, null), isSpace(cmd.press)), done, hit, /^enter$/i.test(cmd.press));

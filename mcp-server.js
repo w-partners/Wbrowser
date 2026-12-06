@@ -91,7 +91,9 @@ function get(path, timeoutMs = 30000) {
 }
 
 // Attach agent to every act call — so the banner and journal record who did it.
-const act = (cmd) => post('/act', { agent: AGENT, ...cmd });
+// Typing is human-paced with no speed-up, so the limit grows with the text (human.typeBudgetMs).
+const act = (cmd) => post('/act', { agent: AGENT, ...cmd },
+  120000 + require('./human').typeBudgetMs(JSON.stringify(cmd.type || '').length));
 
 // ---------------------------------------------------------------- tool definitions
 

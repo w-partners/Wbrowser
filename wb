@@ -138,7 +138,9 @@ _post() {   # _post '<json>'
   #    string depending on how busy the host was, with nothing to tell them apart.
   #    🔵 Also raise the default: 45s was chosen on an idle machine, and these hosts are not
   #    idle. WIN_TIMEOUT still overrides.
-  local _t="${WIN_TIMEOUT:-120}"
+  # 🔵 Typing is human-paced with no speed-up (0.41.0), so a long text needs longer: add 1s
+  #    per character of the body on top (a ceiling — measured ~0.45s a Hangul syllable).
+  local _t="${WIN_TIMEOUT:-$(( 120 + ${#1} ))}"
   local _out _rc
   _out=$(curl -s --max-time "$_t" -X POST "$ENGINE/act" "${HDR[@]}" \
     -H 'Content-Type: application/json' -d "$1"); _rc=$?

@@ -212,6 +212,16 @@ check "type spaces its keystrokes apart" "$V" \
 #    or anything under ~45ms median means some path bypassed human.js.
 check "type spacing is human (median >= 45ms, uneven)" "$V" \
   "(lambda g: len(g) >= 5 and sorted(g)[len(g)//2] >= 45 and max(g) - min(g) >= 20)(__import__('json').loads(d.get('result') or '[]'))"
+# 🔴 0.41.0: Hangul goes through the IME — trusted compositionstart → update
+#    (ㅎ, 하, 한) → end — and every key is held down (dwell 45–110ms), not pressed in 0ms.
+#    🔵 compositionend arrives with isTrusted:false on every CDP commit path tried (insertText,
+#       empty insertText, next syllable) while start/update are trusted — not asserted until a
+#       real Korean IME is measured to do otherwise.
+act '{"eval":"var e=document.querySelector(\"[name=q]\");window.__ev=[];window.__dn={};window.__held=[];[\"compositionstart\",\"compositionupdate\",\"compositionend\"].forEach(function(k){e.addEventListener(k,function(v){window.__ev.push([k,v.data,v.isTrusted]);});});e.addEventListener(\"keydown\",function(v){window.__dn[v.key]=performance.now();});e.addEventListener(\"keyup\",function(v){if(window.__dn[v.key])window.__held.push(performance.now()-window.__dn[v.key]);});\"ok\"","agent":"'"$AGENT"'"}' >/dev/null
+act '{"type":{"selector":"textarea[name=q]","text":"a한"},"agent":"'"$AGENT"'"}' >/dev/null
+V=$(act '{"eval":"[document.querySelector(\"[name=q]\").value, window.__ev, window.__held]","agent":"'"$AGENT"'"}')
+check "type composes Hangul through the IME and holds each key" "$V" \
+  "(lambda r: r[0] == 'a한' and [x[0] for x in r[1]][:1] == ['compositionstart'] and (lambda u: u[:2] == ['ㅎ','하'] and u[-1] == '한')([x[1] for x in r[1] if x[0]=='compositionupdate']) and r[1][-1][:2] == ['compositionend','한'] and all(x[2] for x in r[1] if x[0] != 'compositionend') and min(r[2]) >= 40)(d.get('result'))"
 # 🔴 The old one-shot mode must be refused out loud, not quietly accepted.
 F=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 -X POST "http://127.0.0.1:$PORT_ENGINE/act" \
   -H 'Content-Type: application/json' -d '{"type":{"selector":"textarea[name=q]","text":"x","fast":true},"agent":"'"$AGENT"'"}')
@@ -547,6 +557,14 @@ raw '{"type":{"selector":"#t","text":"old"},"agent":"e2eraw"}' >/dev/null
 T=$(raw '{"type":{"selector":"#t","text":"Hi 한글 7"},"agent":"e2eraw"}')
 V=$(raw '{"eval":"[t.value, window.keys > 0]","agent":"e2eraw"}')
 check "the raw lane finds the field, clears it and types with keys" "$V" "d.get('result') == ['Hi 한글 7', True]"
+raw '{"eval":"var e=document.querySelector(\"#t\");window.__ev=[];window.__dn={};window.__held=[];[\"compositionstart\",\"compositionupdate\",\"compositionend\"].forEach(function(k){e.addEventListener(k,function(v){window.__ev.push([k,v.data,v.isTrusted]);});});e.addEventListener(\"keydown\",function(v){window.__dn[v.key]=performance.now();});e.addEventListener(\"keyup\",function(v){if(window.__dn[v.key])window.__held.push(performance.now()-window.__dn[v.key]);});\"ok\"","agent":"e2eraw"}' >/dev/null
+raw '{"eval":"window.__codes=[];t.addEventListener(\"keydown\",function(v){if(v.key===\".\"||v.key===\"a\")window.__codes.push([v.keyCode,v.code]);});\"ok\"","agent":"e2eraw"}' >/dev/null
+raw '{"type":{"selector":"#t","text":"a.한"},"agent":"e2eraw"}' >/dev/null
+V=$(raw '{"eval":"window.__codes","agent":"e2eraw"}')
+check "raw-lane letters (clear Ctrl+A, then a) and punctuation are real keys" "$V" "d.get('result') == [[65, 'KeyA'], [65, 'KeyA'], [190, 'Period']]"
+V=$(raw '{"eval":"[t.value, window.__ev, window.__held]","agent":"e2eraw"}')
+check "the raw lane composes Hangul and holds each key too" "$V" \
+  "(lambda r: r[0] == 'a.한' and [x[0] for x in r[1]][:1] == ['compositionstart'] and (lambda u: u[:2] == ['ㅎ','하'] and u[-1] == '한')([x[1] for x in r[1] if x[0]=='compositionupdate']) and r[1][-1][:2] == ['compositionend','한'] and all(x[2] for x in r[1] if x[0] != 'compositionend') and min(r[2]) >= 40 and len(r[2]) >= 5)(d.get('result'))"
 T=$(raw '{"click":"#p","agent":"e2eraw"}')
 V=$(raw '{"eval":"[window.sent, performance.now() > 30000]","agent":"e2eraw"}')
 check "and waits before a post like the main lane" "$V" "d.get('result') == [1, True]"

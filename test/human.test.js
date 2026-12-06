@@ -16,23 +16,94 @@ test('mouse path ends exactly on the target, bends, and takes many steps', () =>
   assert.ok(p.every((s) => s.wait > 0), 'each step takes time');
 });
 
-test('key delays stay within 35–140ms and are not constant', () => {
-  const d = Array.from({ length: 200 }, () => human.keyDelay(10));
-  assert.ok(d.every((x) => x >= 35 && x <= 140));
-  assert.ok(new Set(d).size > 10, 'an even beat is a bot tell');
+test('dwell 45–110ms and flight 35–145ms are separate log-normal draws, not an even beat', () => {
+  const d = Array.from({ length: 4000 }, () => human.dwell());
+  const f = Array.from({ length: 4000 }, () => human.flight());
+  assert.ok(d.every((x) => x >= 45 && x <= 110) && f.every((x) => x >= 35 && x <= 145));
+  assert.ok(new Set(f).size > 40, 'an even beat is a bot tell');
+  // Log-normal, not uniform: most draws sit around the middle, the edges are thin.
+  const share = (a, lo, hi) => a.filter((x) => x >= lo && x <= hi).length / a.length;
+  assert.ok(share(f, 55, 95) > 0.5, `flight middle share ${share(f, 55, 95)}`);   // uniform would be ~0.36
+  assert.ok(share(f, 35, 45) < 0.12, `flight low edge share ${share(f, 35, 45)}`);   // uniform would be ~0.09+
 });
 
-test('a sentence end pauses, a letter does not, long text never does', () => {
-  assert.ok(human.pauseAfter('.', 10) >= 250);
-  assert.ok(human.pauseAfter('다', 10) === 0);
-  assert.ok(human.pauseAfter('.', 5000) === 0);
+test('punctuation and line breaks pause 250–750ms, a blank line 1.5–4s, a letter not at all', () => {
+  for (let i = 0; i < 200; i += 1) {
+    for (const c of ['.', ',', '!', '\n']) { const p = human.pauseAfter(c, 'a'); assert.ok(p >= 250 && p <= 750); }
+    const para = human.pauseAfter('\n', '\n'); assert.ok(para >= 1500 && para <= 4000);
+  }
+  assert.equal(human.pauseAfter('다', 'a'), 0);
 });
 
-test('typos are rare, latin-only, a keyboard neighbour, and off for long text', () => {
+test('latin typos are rare, a keyboard neighbour, never for Hangul', () => {
   let n = 0;
-  for (let i = 0; i < 20000; i += 1) { const t = human.typoFor('a', 10); if (t) { n += 1; assert.ok('sq'.includes(t)); } }
+  for (let i = 0; i < 20000; i += 1) { const t = human.typoFor('a'); if (t) { n += 1; assert.ok('sq'.includes(t)); } }
   assert.ok(n > 200 && n < 700, `rate ~2%, got ${n}`);
-  for (let i = 0; i < 2000; i += 1) { assert.equal(human.typoFor('가', 10), null); assert.equal(human.typoFor('a', 5000), null); }
+  for (let i = 0; i < 2000; i += 1) assert.equal(human.typoFor('가'), null);
+});
+
+test('a Hangul syllable is built the way an IME builds it', () => {
+  assert.deepStrictEqual(human.hangulSteps('한'), ['ㅎ', '하', '한']);
+  assert.deepStrictEqual(human.hangulSteps('가'), ['ㄱ', '가']);
+  assert.deepStrictEqual(human.hangulSteps('읽'), ['ㅇ', '이', '읽']);
+  assert.equal(human.hangulSteps('a'), null);
+  assert.equal(human.hangulSteps('ㅎ'), null);
+});
+
+test('typeText: keys held and spaced, Hangul composed then committed, long text not sped up', async () => {
+  const log = [];
+  const io = {
+    key: async (ch, hold) => { log.push(['key', ch, hold]); },
+    compose: async (t, hold) => { log.push(['compose', t, hold]); },
+    commit: async (t) => { log.push(['commit', t]); },
+  };
+  // Count the time asked for instead of waiting it.
+  let waited = 0;
+  const orig = global.setTimeout;
+  global.setTimeout = (fn, ms) => { waited += ms; return orig(fn, 0); };
+  try {
+    await human.typeText('ab 한.', io, { typos: false });
+    assert.deepStrictEqual(log.map((x) => x.slice(0, 2)), [
+      ['key', 'a'], ['key', 'b'], ['key', ' '], ['compose', 'ㅎ'], ['compose', '하'], ['compose', '한'], ['commit', '한'], ['key', '.']]);
+    assert.ok(log.filter((x) => x[0] !== 'commit').every((x) => x[2] >= 45 && x[2] <= 110), 'every press is held');
+    // No speed-up: 2,000 characters take what 2,000 keys take (≥ 35ms flight each), not 30s.
+    waited = 0; log.length = 0;
+    await human.typeText('x'.repeat(2000), io, { typos: false });
+    assert.ok(waited >= 2000 * 35, `2,000 keys waited only ${waited}ms`);
+    // Without compose (password field) Hangul goes as a key/text, not composed.
+    log.length = 0;
+    await human.typeText('한', { key: io.key }, { typos: false });
+    assert.deepStrictEqual(log.map((x) => x.slice(0, 2)), [['key', '한']]);
+  } finally { global.setTimeout = orig; }
+});
+
+test('typeText: CRLF is one Enter and still a paragraph pause; slips are held and backspaced', async () => {
+  const orig = global.setTimeout; const waits = [];
+  global.setTimeout = (fn, ms) => { waits.push(ms); return orig(fn, 0); };
+  const origRandom = Math.random;
+  try {
+    const keys = [];
+    await human.typeText('a\r\n\r\nb', { key: async (c, h) => keys.push([c, h]) }, { typos: false });
+    assert.deepStrictEqual(keys.map((k) => k[0]), ['a', '\n', '\n', 'b']);
+    assert.ok(waits.some((w) => w >= 1500 + 35), 'blank line between CRLF paragraphs pauses 1.5–4s');
+    // Force a slip (random 0 < TYPO_RATE) → wrong key, held, then a held Backspace.
+    keys.length = 0;
+    Math.random = () => 0;
+    await human.typeText('a', { key: async (c, h) => keys.push([c, h]) });
+    Math.random = origRandom;
+    assert.deepStrictEqual(keys.map((k) => k[0]), ['s', 'Backspace', 'a']);
+    assert.ok(keys.every((k) => k[1] >= 45 && k[1] <= 110));
+    // Hangul slip: a wrong final, then back to the open syllable, then the real one.
+    const comp = [];
+    Math.random = () => 0;
+    await human.typeText('하', { key: async () => {}, compose: async (t) => comp.push(t), commit: async (t) => comp.push(`=${t}`) });
+    Math.random = origRandom;
+    assert.deepStrictEqual(comp, ['ㅎ', '하', '학', '하', '=하']);
+  } finally { global.setTimeout = orig; Math.random = origRandom; }
+});
+
+test('the client waits longer for longer text', () => {
+  assert.ok(human.typeBudgetMs(5000) >= 5000 * 0.6 * 1000);
 });
 
 test('click point lands inside the box, away from the edges', () => {
@@ -64,14 +135,6 @@ test('brand list matches what Chrome 149 itself sends (measured)', () => {
   assert.deepStrictEqual(b.brands, [
     { brand: 'Google Chrome', version: '149' }, { brand: 'Chromium', version: '149' }, { brand: 'Not)A;Brand', version: '24' }]);
   assert.deepStrictEqual(b.fullVersionList.map((x) => x.version), ['149.0.7827.196', '149.0.7827.196', '24.0.0.0']);
-});
-
-test('long text tightens key spacing so typing fits the request limit', () => {
-  for (const n of [10, 300, 2000, 10000]) {
-    const total = Array.from({ length: n }, () => human.keyDelay(n)).reduce((a, b) => a + b, 0);
-    assert.ok(total < 45000, `${n} chars took ${total}ms`);
-  }
-  assert.ok(!human.tightened(342) && human.tightened(343));   // 30s budget ÷ 87.5ms mean key gap
 });
 
 // A fake /json/version so switchTo runs its real logic.

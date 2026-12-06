@@ -295,7 +295,7 @@ async function runSteps(job, { dryRun = false } = {}) {
         account: job.account,
         tab: job.tab || job.name,
         ...step,
-      });
+      }, 120000 + require('./human').typeBudgetMs(JSON.stringify(step.type || '').length));
       if (r.error) {
         console.error(`  ❌ step ${i + 1} failed: ${r.error}`);
         return { ok: false, why: r.error, acted: acted || inputStep, stopped: i + 1, results };

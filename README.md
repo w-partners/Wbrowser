@@ -698,15 +698,16 @@ This tool drives a browser that holds **all your logins**. Treat it accordingly.
 | `WBROWSER_STARIAN_PORT` | `7982` | Port for the read-only control surface (see below) |
 
 > 🔴 **How it drives a page — always.** A click travels a curved path to a point inside
-> the element and is held briefly, the way a hand does it; `type` spaces keys 35–140ms
-> apart at random, pauses at the end of a sentence, now and then hits a neighbouring key and
+> the element and is held briefly, the way a hand does it; `type` holds each key 45–110ms and
+> spaces keys 35–145ms (log-normal, never an even beat, never sped up for long text), pauses
+> after punctuation and between paragraphs, builds Hangul through the IME (ㅎ → 하 → 한), now and then hits a neighbouring key and
 > backspaces it (never in a password field), and then checks that the field holds exactly
 > what was meant (Hangul included) — if not, it retypes once and otherwise fails with 422; after `go` the pointer drifts and the page scrolls a little and back.
 > A `go` to an `m.` host (e.g. `m.example.com`) presents the tab as a phone — user agent,
 > client hints, viewport, touch — before the request leaves, and any other host turns it
 > back. On a headless browser the `HeadlessChrome` marker is removed from what pages see.
 > This is always on — there is no switch to turn it off, and `type --fast` is refused —
-> so clicks and typing are slower than instant (a click ~0.5s, 100 characters ~10s).
+> so clicks and typing are slower than instant (a click ~0.5s, 100 latin characters ~15–20s, 100 Hangul characters 45s+).
 > Off-screen elements are reached with the mouse wheel, and input only goes to a visible
 > tab (a background tab is brought forward; a minimized window is refused with 409).
 >
