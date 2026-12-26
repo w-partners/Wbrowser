@@ -138,4 +138,7 @@ async function apply(page, url, cdpBase) {
   return r;
 }
 
-module.exports = { apply, switchTo, isMobileHost, overrideFor, brands };
+// The headless desktop override, or null when it is not needed or cannot be reproduced.
+const desktopOverride = (v) => (v.headless && desktopHints(v) ? overrideFor('desktop', v) : null);
+
+module.exports = { apply, switchTo, isMobileHost, overrideFor, brands, browserVersion, desktopOverride };

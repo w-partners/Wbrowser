@@ -33,6 +33,7 @@ const credaudit = require('./credaudit');
 const sitememory = require('./sitememory');
 const human = require('./human');
 const identity = require('./identity');
+const workerua = require('./workerua');
 const challenge = require('./challenge');
 const idem = require('./idem');
 const owners = require('./owners');
@@ -1369,6 +1370,8 @@ async function actViaRawCDP(cmd, tab) {
         if (id.mode) done.push(`as ${id.mode} (this request only — fallback lane)`);
         if (id.note) done.push(id.note);
       } catch (e) { done.push(`identity not set: ${e.message.split('\n')[0]}`); }
+      try { const w = await workerua.watch(CDP); if (w) done.push(w); }
+      catch (e) { done.push(`workers may still say HeadlessChrome: ${e.message}`); }
       const u = await raw.goto(cmd.goto); done.push(`goto ${cmd.goto}`); result.url = u;
     }
     // 🔴 This lane ignored `wait` entirely, so it read the page the instant the tab existed.
@@ -1932,6 +1935,9 @@ async function act(cmd) {
       if (id.mode) done.push(`as ${id.mode}`);
       if (id.note) done.push(id.note);
     } catch (e) { done.push(`identity not set: ${e.message.split('\n')[0]}`); }
+    // 🔵 The page's override does not reach its service/shared workers (workerua.js).
+    try { const w = await workerua.watch(CDP); if (w) done.push(w); }
+    catch (e) { done.push(`workers may still say HeadlessChrome: ${e.message}`); }
     try {
       const resp = await page.goto(cmd.goto, { waitUntil: 'domcontentloaded', timeout: 30000 });
       // 🔵 Surface the HTTP status. Suggested 2026-09-04 (idifference): a goto to a page

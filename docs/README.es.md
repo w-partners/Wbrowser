@@ -545,7 +545,7 @@ Esta herramienta controla un navegador que contiene **todas tus sesiones**. Trá
 > exactamente el texto (también coreano); si no, lo reescribe una vez y si no, falla con 422; tras `go`, el puntero se desplaza y la página baja un poco y vuelve.
 > Un `go` a un host `m.` (p. ej. `m.example.com`) presenta la pestaña como un móvil — agente de
 > usuario, client hints, viewport, táctil — antes de que salga la petición; otro host la devuelve.
-> En un navegador headless se quita la marca `HeadlessChrome` de lo que ven las páginas.
+> En un navegador headless se quita la marca `HeadlessChrome` de lo que ven las páginas y sus service workers y shared workers.
 > Siempre activo, sin interruptor (`type --fast` se rechaza): un clic ~0,5 s, 100 caracteres latinos ~15–20 s, 100 coreanos 45 s o más.
 > Los elementos fuera de pantalla se alcanzan con la rueda del ratón, y solo se escribe en una
 > pestaña visible (una de fondo se trae al frente; una ventana minimizada se rechaza con 409).

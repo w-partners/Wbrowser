@@ -705,7 +705,7 @@ This tool drives a browser that holds **all your logins**. Treat it accordingly.
 > what was meant (Hangul included) — if not, it retypes once and otherwise fails with 422; after `go` the pointer drifts and the page scrolls a little and back.
 > A `go` to an `m.` host (e.g. `m.example.com`) presents the tab as a phone — user agent,
 > client hints, viewport, touch — before the request leaves, and any other host turns it
-> back. On a headless browser the `HeadlessChrome` marker is removed from what pages see.
+> back. On a headless browser the `HeadlessChrome` marker is removed from what pages — and their service and shared workers — see.
 > This is always on — there is no switch to turn it off, and `type --fast` is refused —
 > so clicks and typing are slower than instant (a click ~0.5s, 100 latin characters ~15–20s, 100 Hangul characters 45s+).
 > Off-screen elements are reached with the mouse wheel, and input only goes to a visible

@@ -4,7 +4,8 @@
 #
 # 🔵 It uses its own profile and its own two ports, so it never touches the browser
 #    you are signed into. Nothing here logs in anywhere and nothing is left behind
-#    except a throwaway profile directory.
+#    except a throwaway profile directory — never seeded from your own Chrome profile
+#    (WBROWSER_NO_PROFILE_SEED=1: a seeded profile would carry your cookies into /tmp).
 # 🔴 It does NOT kill Chrome. Chrome may be a window a person is using — the demo
 #    browser is closed by closing it. Only the engine, which we started, is stopped,
 #    and only by the port we gave it.
@@ -70,7 +71,7 @@ trap cleanup EXIT
 cd "$(dirname "$0")/.." || die "cannot find the repo root"
 
 printf '· Starting headless Chrome (profile %s, cdp %s)\n' "$PROFILE" "$PORT_CDP"
-WBROWSER_PROFILE_DIR="$PROFILE" WBROWSER_CDP_PORT="$PORT_CDP" WBROWSER_HEADLESS=1 WBROWSER_LANG=ko-KR \
+WBROWSER_PROFILE_DIR="$PROFILE" WBROWSER_CDP_PORT="$PORT_CDP" WBROWSER_HEADLESS=1 WBROWSER_LANG=ko-KR WBROWSER_NO_PROFILE_SEED=1 \
   node launch.js >/dev/null 2>&1 \
   || die "Chrome did not start. Run it by hand to see why:
     WBROWSER_PROFILE_DIR=$PROFILE WBROWSER_CDP_PORT=$PORT_CDP WBROWSER_HEADLESS=1 node launch.js"
@@ -302,6 +303,20 @@ node -e '
         + "<div id=h></div><iframe srcdoc=\"<input type=password value=PW_LEAK_5>\"></iframe><script>h.attachShadow({mode:\"open\"}).innerHTML=\"<input type=password value=PW_LEAK_6>\"</script></form>"); return; }
     if (req.url === "/away") { res.writeHead(302, {Location: "http://localhost:" + req.socket.localPort + "/elsewhere"}); res.end(); return; }
     if (req.url === "/elsewhere") { res.writeHead(200, {"Content-Type": "text/html"}); res.end("<title>Elsewhere</title><p>moved</p>"); return; }
+    // Workers: a page, its shared worker and its service worker each report the UA they send
+    // (header) and the one they read (navigator.userAgent). /wua-seen hands back what arrived.
+    if (req.url === "/wua") { res.writeHead(200, {"Content-Type": "text/html"});
+      res.end("<title>wua</title><script>fetch(`/wua-log?page=`+encodeURIComponent(navigator.userAgent));"
+        + "new SharedWorker(`/wua-shw.js`).port.start();navigator.serviceWorker.register(`/wua-sw.js?`+Date.now())</script>"); return; }
+    if (req.url === "/wua-shw.js") { res.writeHead(200, {"Content-Type": "text/javascript"});
+      res.end("onconnect=function(){fetch(`/wua-log?shared=`+encodeURIComponent(navigator.userAgent))}"); return; }
+    if (req.url.startsWith("/wua-sw.js")) {  // a new URL each run: a fresh install, so activate fires even in a reused profile
+      res.writeHead(200, {"Content-Type": "text/javascript"});
+      res.end("self.addEventListener(`install`,function(){self.skipWaiting()});"
+        + "self.addEventListener(`activate`,function(e){e.waitUntil(fetch(`/wua-log?sw=`+encodeURIComponent(navigator.userAgent)))})"); return; }
+    if (req.url.startsWith("/wua-log?")) { const q = new URLSearchParams(req.url.slice(9)); const k = [...q.keys()][0];
+      (global.wua = global.wua || []).push({k, nav: q.get(k), hdr: req.headers["user-agent"]}); res.end("ok"); return; }
+    if (req.url === "/wua-seen") { res.writeHead(200, {"Content-Type": "application/json"}); res.end(JSON.stringify(global.wua || [])); return; }
     if (req.url === "/404") {
       res.writeHead(404, {"Content-Type": "text/html"});
       res.end("<!doctype html><html><head><title>Missing</title></head><body>gone</body></html>");
@@ -415,6 +430,17 @@ check "nor in the console"                                 "$(act '{"console":tr
 H=$(act '{"goto":"http://127.0.0.1:'"$PORT_SLOW"'/404","read":true,"agent":"'"$AGENT"'","tab":"h4"}')
 check "goto with a real HTTP response does not TDZ-crash" "$H" "not d.get('error')"
 check "and the 4xx status is surfaced, not swallowed"      "$H" "d.get('httpStatus') == 404"
+
+# 🔴 A page's UA override never reached its service and shared workers: on a headless browser
+#    the page said Chrome while the workers sent and read HeadlessChrome (2026-12-26). Every
+#    one of them must say what the page says — header and navigator.userAgent alike.
+# 🔵 Equality, not "no HeadlessChrome": where the page itself cannot be disguised (Windows
+#    headless, see identity.js) all of them say it, and that is a different, known limit.
+act '{"goto":"http://127.0.0.1:'"$PORT_SLOW"'/wua","wait":3000,"agent":"'"$AGENT"'","tab":"wua"}' >/dev/null
+sleep 2
+W=$(curl -s --max-time 5 "http://127.0.0.1:$PORT_SLOW/wua-seen")
+check "service and shared workers say what the page says" "$W" \
+  "sorted({e['k'] for e in d}) == ['page','shared','sw'] and len({e['nav'] for e in d} | {e['hdr'] for e in d}) == 1"
 
 # 🔵 Auto-login: when a login form appears for a site whose credential is stored, the engine
 #    fills it without a separate `wb login` call (requested 2026-09-06). Enroll a throwaway

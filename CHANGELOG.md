@@ -5,6 +5,23 @@ has the detail.
 
 ---
 
+## 0.41.1 — 2026-12-26
+
+- 🔴 On a headless Linux browser, service workers and shared workers no longer say `HeadlessChrome`.
+  The page was given plain Chrome, but its workers are separate targets the page's override never
+  reached: they sent `HeadlessChrome` in the `User-Agent` header and read it from
+  `navigator.userAgent`. A site seeing its page and its workers disagree about the browser has a
+  ready-made bot signal, and sites such as x.com run both kinds of worker. The engine now catches
+  each new worker as it starts and gives it the page's user agent and client hints (header,
+  `navigator.userAgent`, `navigator.appVersion`); a worker that refused is named in the next `go`
+  reply. Needs Node 22+.
+  Known limits: the browser's own download of the worker script still says `HeadlessChrome` (nothing
+  reachable over DevTools changes it; launching with `--user-agent` would, but empties the detailed
+  client hints — a worse tell). It races the automation library's own release of the worker
+  (measured 15 of 15 covered, not guaranteed). On a phone-mode (`m.` host) tab the workers present
+  desktop Chrome. Where the page itself cannot be disguised (headless Windows/macOS) neither are
+  the workers. A headed browser has none of this.
+
 ## 0.41.0 — 2026-12-06
 
 - 🔴 Typing follows the measured shape of a hand. Each key is now **held** 45–110ms and the gap to
