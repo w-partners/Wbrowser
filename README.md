@@ -708,6 +708,8 @@ This tool drives a browser that holds **all your logins**. Treat it accordingly.
 > back. On a headless browser the `HeadlessChrome` marker is removed from what pages — and their service and shared workers — see.
 > This is always on — there is no switch to turn it off, and `type --fast` is refused —
 > so clicks and typing are slower than instant (a click ~0.5s, 100 latin characters ~15–20s, 100 Hangul characters 45s+).
+> Every look after an input says how long ago that input was (`since last input: 1.4s`, `sinceInputMs`) —
+> if its effect is not on the page yet, read again for at least a second instead of repeating it.
 > Off-screen elements are reached with the mouse wheel, and input only goes to a visible
 > tab (a background tab is brought forward; a minimized window is refused with 409).
 >

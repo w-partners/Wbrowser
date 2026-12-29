@@ -547,6 +547,8 @@ Esta herramienta controla un navegador que contiene **todas tus sesiones**. Trá
 > usuario, client hints, viewport, táctil — antes de que salga la petición; otro host la devuelve.
 > En un navegador headless se quita la marca `HeadlessChrome` de lo que ven las páginas y sus service workers y shared workers.
 > Siempre activo, sin interruptor (`type --fast` se rechaza): un clic ~0,5 s, 100 caracteres latinos ~15–20 s, 100 coreanos 45 s o más.
+> Cada lectura tras una entrada dice cuánto hace de ella (`since last input: 1.4s`, `sinceInputMs`):
+> si su efecto aún no se ve, vuelve a leer durante al menos un segundo en vez de repetirla.
 > Los elementos fuera de pantalla se alcanzan con la rueda del ratón, y solo se escribe en una
 > pestaña visible (una de fondo se trae al frente; una ventana minimizada se rechaza con 409).
 >
