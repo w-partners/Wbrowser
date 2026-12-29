@@ -61,6 +61,11 @@ def main():
         prefix = "[%s] " % " · ".join(bits) if bits else ""
         print("· " + prefix + ", ".join(d["done"]))
 
+    ms = d.get("sinceInputMs")
+    if ms is not None:
+        print("  since last input: %.1fs%s" % (ms / 1000.0,
+              " — if its effect is not here yet, read again; do not repeat it" if ms < 1000 else ""))
+
     # eval result
     # 🔴 Print it whole. `eval` returns the one value you asked for by name, which is a
     #    different thing from the page summary below — there we cut lists short because

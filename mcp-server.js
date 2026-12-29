@@ -97,6 +97,12 @@ const act = (cmd) => post('/act', { agent: AGENT, ...cmd },
 
 // ---------------------------------------------------------------- tool definitions
 
+// Told to the model once, at connect.
+const INSTRUCTIONS = 'Replies carry sinceInputMs: how long after your last click, typing or key press the page was read. '
+  + 'If the effect of that input is not on the page yet, do not repeat it: look again with browser_read until at least '
+  + '1000 ms have passed. Repeating too early often undoes the first one or does it twice. Repeat only after that, or '
+  + 'when the page shows it failed. Never act on something you have not seen on the page.';
+
 const TOOLS = [
   {
     name: 'browser_open',
@@ -129,7 +135,8 @@ const TOOLS = [
   },
   {
     name: 'browser_click',
-    description: 'Clicks an element by CSS selector. Also returns a summary of the screen after the click.',
+    description: 'Clicks an element by CSS selector. Also returns a summary of the screen after the click. '
+      + 'If nothing changed yet, use browser_read before clicking again (see sinceInputMs).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -270,7 +277,8 @@ async function runTool(name, a) {
       if (!r.screenshot_b64) {
         return textOut({ error: `no screenshot: ${r.shotError || 'the engine returned no image and no reason'}` });
       }
-      return { content: [{ type: 'image', data: r.screenshot_b64, mimeType: 'image/png' }] };
+      return { content: [{ type: 'image', data: r.screenshot_b64, mimeType: 'image/png' },
+        ...(r.sinceInputMs == null ? [] : [{ type: 'text', text: `sinceInputMs: ${r.sinceInputMs}` }])] };
     }
     case 'browser_close':
       return textOut(await act({ close: true }));
@@ -293,7 +301,7 @@ function buildServer() {
     // 🔴 One version, in package.json. It used to be written here too, and two copies of a
     //    version number drift the moment someone bumps one of them.
     { name: 'wbrowser', version: require('./package.json').version },
-    { capabilities: { tools: {} } },
+    { capabilities: { tools: {} }, instructions: INSTRUCTIONS },
   );
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: TOOLS }));
   server.setRequestHandler(CallToolRequestSchema, async (req) => {

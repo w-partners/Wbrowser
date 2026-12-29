@@ -12,6 +12,12 @@ so anything behind a login is reachable without credentials.
 it (`wb login`; the AI never sees the value). But an **email or username is fine to type** into a
 form; only passwords, card numbers and national IDs go through the store-and-fill path.
 
+### `since last input` — do not click twice
+
+`read`, `click`, `press`, `shot` say how long ago the last input on that page was (`sinceInputMs` over HTTP).
+If the effect is not visible yet, **do not repeat the input**: `read` again until at least 1 second has passed.
+Repeat only after that, or when the page shows it failed. An early second click often undoes the first or runs it twice.
+
 ## Before anything else
 
 ```bash

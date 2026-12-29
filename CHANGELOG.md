@@ -5,6 +5,14 @@ has the detail.
 
 ---
 
+## 0.42.0 — 2026-12-29
+
+- Every look at a page now says how long ago the last input on it was: `sinceInputMs` in the reply,
+  `since last input: 1.4s` in `wb`, on both lanes. The MCP server and the skill tell the model to look
+  again for at least 1 second before repeating a click whose effect is not visible yet. The idea is
+  FlashCUA's (CMU, 2026-12-22): without the elapsed time, models retry when nothing seems to change.
+  Input spacing (0.8–2.5s) is unchanged. A page just opened, with no input yet, carries no such line.
+
 ## 0.41.1 — 2026-12-26
 
 - 🔴 On a headless Linux browser, service workers and shared workers no longer say `HeadlessChrome`.

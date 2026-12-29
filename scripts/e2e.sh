@@ -258,6 +258,13 @@ check "the click actually fired the handler" "$V" "d.get('result') == '1'"
 
 # 🔵 And that it reports the element it hit, not the selector it was handed —
 #    a selector matching the wrong element still "succeeds" otherwise.
+# How long ago the input was — so a caller waits for the effect instead of clicking again.
+check "a click says how long ago it was"      "$R" "0 <= d['sinceInputMs'] < 30000"
+sleep 1
+T=$(act '{"read":true,"agent":"'"$AGENT"'"}')
+check "and so does the next read, longer"     "$T" "1000 <= d['sinceInputMs'] < 60000"
+T=$(act "{\"goto\":\"https://example.com\",\"agent\":\"e2efresh\",\"close\":true}")
+check "a page just opened carries none"       "$T" "d.get('sinceInputMs') is None"
 check "click names what it hit"         "$R" "'->' in ' '.join(d.get('done',[]))"
 
 # --- a selector that matches nothing says so --------------------------------
@@ -592,6 +599,7 @@ V=$(raw '{"eval":"[t.value, window.__ev, window.__held]","agent":"e2eraw"}')
 check "the raw lane composes Hangul and holds each key too" "$V" \
   "(lambda r: r[0] == 'a.한' and [x[0] for x in r[1]][:1] == ['compositionstart'] and (lambda u: u[:2] == ['ㅎ','하'] and u[-1] == '한')([x[1] for x in r[1] if x[0]=='compositionupdate']) and r[1][-1][:2] == ['compositionend','한'] and all(x[2] for x in r[1] if x[0] != 'compositionend') and min(r[2]) >= 40 and len(r[2]) >= 5)(d.get('result'))"
 T=$(raw '{"click":"#p","agent":"e2eraw"}')
+check "the raw lane says how long ago the click was" "$T" "0 <= d['sinceInputMs'] < 30000"
 V=$(raw '{"eval":"[window.sent, performance.now() > 30000]","agent":"e2eraw"}')
 check "and waits before a post like the main lane" "$V" "d.get('result') == [1, True]"
 T=$(raw '{"click":"#p","agent":"e2eraw"}')

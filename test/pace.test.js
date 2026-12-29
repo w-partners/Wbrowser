@@ -10,6 +10,16 @@ const pace = require('../pace');
 const CDP = 'http://127.0.0.1:9';
 const at = (over) => ({ key: false, host: 'a.com', page: 'https://a.com/x', age: 1e9, label: 'Post', nth: 0, submit: false, link: false, password: false, longField: true, body: 'hi', content: 'hi', ...over });
 
+test('since: null before any input, then the time from the end of the last one', async () => {
+  assert.strictEqual(pace.since('s'), null);
+  await pace.gap('s');
+  pace.done('s');
+  await new Promise((r) => { setTimeout(r, 60); });
+  const ms = pace.since('s');
+  assert.ok(ms >= 55 && ms < 1000, String(ms));
+  assert.deepStrictEqual(pace.GAP_MS, [800, 2500]);   // the spacing itself stays
+});
+
 test('what counts as sending', () => {
   assert.strictEqual(pace.kindOf(at()), 'send');
   assert.strictEqual(pace.kindOf(at({ label: '게시' })), 'send');

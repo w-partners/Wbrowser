@@ -43,6 +43,9 @@ async function gap(key) {
 }
 // The step is over: the next one is spaced from here, not from when this one began.
 const done = (key) => lastInput.set(key, Math.max(Date.now(), lastInput.get(key) || 0));
+// How long ago the last input on this page was — null if there was none. Sent with every look at the
+// page: without it a caller cannot tell "the click did nothing" from "not on screen yet", and clicks again.
+const since = (key) => (lastInput.has(key) ? Math.max(0, Date.now() - lastInput.get(key)) : null);
 
 // Runs IN THE PAGE. `n` is the thing about to be pressed, or null for a key (the focused field).
 // Says whether pressing it sends something, and what. Never looks at password fields.
@@ -191,4 +194,4 @@ function directWrite(url) {
     + 'Open the site (or your blog) first and click its Write button.';
 }
 
-module.exports = { directWrite, POST_CHARS, POST_GAP_MS, gap, done, onKey, probe, kindOf, reserve, beforeSend, fileFor, GAP_MS, DWELL_MS, REPEAT_MS, MAX_PER_DAY };
+module.exports = { directWrite, POST_CHARS, POST_GAP_MS, gap, done, since, onKey, probe, kindOf, reserve, beforeSend, fileFor, GAP_MS, DWELL_MS, REPEAT_MS, MAX_PER_DAY };

@@ -1332,6 +1332,9 @@ async function sendPaced(cmd, probe, done, press, plainEnter) {
 //    first — and hold it to the same cap before opening another.
 const rawOpened = [];   // targetIds, oldest first
 const capRawOpened = () => require('./rawcdp').capOpened(CDP, rawOpened, MAX_AGENT_TABS);
+// Does this command look at a page some input went into? A page just opened has had none.
+const sees = (cmd, inputs) => !!((cmd.read || cmd.shot || inputs) && (inputs || !(cmd.goto || cmd.newtab)));
+
 async function actViaRawCDP(cmd, tab) {
   const result = { tab, agent: cmd.agent, via: 'rawcdp' };
   const done = [];
@@ -1533,6 +1536,7 @@ async function actViaRawCDP(cmd, tab) {
       }
       done.push(`collect (${(result.collect && result.collect.count) || 0})`);
     }
+    if (sees(cmd, rawInputs)) result.sinceInputMs = pace.since(rawKey);
     if (cmd.read || cmd.goto || cmd.click) {
       // A minimal read: title/url/text and a few links/buttons — not the full summarize
       // (that walks the DOM via playwright helpers). Enough to see where you are.
@@ -2395,6 +2399,8 @@ async function act(cmd) {
   //    three platforms got zero characters from all of them, and the reply blamed the
   //    screenshot, which is not what the caller wanted.
   //    Partial results beat none: say what failed, keep what worked.
+  // Taken before the look, so the page is never older than it says.
+  if (sees(cmd, inputs)) result.sinceInputMs = pace.since(paceKey);
   if (cmd.read || cmd.goto || cmd.click || cmd.press || cmd.newtab) {
     // 🔴 Cap it. `summarize` walks the DOM, and on an infinite-scroll feed the DOM
     //    keeps growing while it walks — x.com/home never returned, not even at 180s.

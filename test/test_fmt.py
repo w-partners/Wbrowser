@@ -28,6 +28,13 @@ def result_line(out):
     raise AssertionError(f"no result line in:\n{out}")
 
 
+def test_time_since_input_is_shown():
+    assert "do not repeat" in run({"done": ["read"], "sinceInputMs": 400})
+    late = run({"done": ["read"], "sinceInputMs": 1500})
+    assert "since last input: 1.5s" in late and "do not repeat" not in late
+    assert "since last input" not in run({"done": ["read"], "sinceInputMs": None})
+
+
 def test_long_string_is_not_cut():
     # 🔴 This is the regression. `eval` used to stop at 1200 characters and print
     #    nothing to say it had, so a query returning more looked like it had
