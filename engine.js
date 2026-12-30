@@ -290,7 +290,17 @@ const CDP = process.env.WBROWSER_CDP
 //    fires even when the built-in timeout does not, and turn the hang into a named error.
 //    Tunable, defaulting to the 30s line we tell people to use as "hung, not slow".
 const CONNECT_TIMEOUT = Number(process.env.WBROWSER_CONNECT_TIMEOUT || 30000);
-async function connectOverCDPBounded() {
+// 🔴 One attach at a time, shared. Requests that find no browser each called connect(), each
+//    attached, and only the last assignment to `browser` survived — the others stayed open,
+//    unclosed, each attached to every tab. Measured 2026-12-30 (a host at load 58): one engine held
+//    27 connections to Chrome after 299 reconnect lines, where a quiet engine holds 2-3.
+//    Callers that arrive while an attach is running now get that same browser.
+let attaching = null;
+function connectOverCDPBounded() {
+  if (!attaching) attaching = connectOnce().finally(() => { attaching = null; });
+  return attaching;
+}
+async function connectOnce() {
   let timer;
   const hardStop = new Promise((_, rej) => {
     timer = setTimeout(() => rej(new Error(
@@ -312,7 +322,17 @@ async function connectOverCDPBounded() {
     //    🔵 Keep it below the outer race so a clean "websocket won't open" still fails fast
     //    with playwright's own message; the race only backstops the unbounded replay phase.
     const inner = Math.max(5000, Math.floor(CONNECT_TIMEOUT * 0.8));
-    return await Promise.race([chromium.connectOverCDP(CDP, { timeout: inner }), hardStop]);
+    const attempt = chromium.connectOverCDP(CDP, { timeout: inner });
+    try {
+      return await Promise.race([attempt, hardStop]);
+    } catch (e) {
+      // 🔵 Losing the race does not stop the attempt. Its own timeout (inner) normally ends it
+      //    first, but with a blocked event loop or WBROWSER_CONNECT_TIMEOUT under 5000 it can
+      //    still land later, held by nobody. Close whatever it turns into (a disconnect only:
+      //    no tab is closed and Chrome keeps running).
+      attempt.then((late) => late.close().catch(() => {}), () => {});
+      throw e;
+    }
   } finally {
     clearTimeout(timer);
   }
@@ -422,12 +442,14 @@ async function reviveIfHalfDead(hung) {
   reconnecting = true;
   console.error(`[revive] ${new Date().toISOString()} a round trip hung while raw CDP is instant — the browser socket is half-dead; dropping it and reconnecting once`);
   try {
-    if (browser) {
-      const b = browser;
+    const b = browser;
+    if (b) {
       const closed = b.close().catch(() => {});        // a half-dead close can reject late; swallow it
       await Promise.race([closed, new Promise((r) => { setTimeout(r, 2000); })]);
     }
-    browser = null; ctx = null; tabs.clear();
+    // 🔴 Only if no other request attached a fresh one during that wait — nulling it would
+    //    leave it open, kept by nobody.
+    if (browser === b) { browser = null; ctx = null; tabs.clear(); }
   } finally {
     reconnecting = false;
   }
@@ -456,7 +478,7 @@ function needsFallbackError() {
 
 // 🔴 Reported 2026-09-06 (idifference): the raw-CDP fallback was a ONE-WAY door. Once
 //    reconnectFailed is set, act() returns actViaRawCDP before ever calling connect() — and
-//    connect() is the only place that clears the flag. So on a machine where the playwright
+//    connect() was the only place that cleared the flag. So on a machine where the playwright
 //    connection is intermittent (it died once, then recovered), the engine stayed stuck in the
 //    fallback forever: every command ran raw CDP, which cannot open a tab, so `no tab stamped`
 //    blocked everything even though playwright was answering again.
@@ -466,8 +488,8 @@ function needsFallbackError() {
 //    null handle is exactly what we want here — if playwright has recovered it returns fast and
 //    we clear the flag and rejoin the normal path; if it is still dead it times out and we fall
 //    through to the fallback as before. This runs ONLY while reconnectFailed is set (already the
-//    degraded state), so the normal path pays nothing. One attempt, bounded by connect()'s own
-//    wall-clock guard, and reconnecting keeps concurrent callers from each trying.
+//    degraded state), so the normal path pays nothing. One attempt, bounded by connectOnce()'s own
+//    wall-clock guard; concurrent callers share that one attach (connectOverCDPBounded).
 async function tryRecoverFromFallback() {
   if (!reconnectFailed || reconnecting) return false;
   // 🔴 When the operator pinned this engine to raw CDP, do not keep trying to climb out —
@@ -477,9 +499,13 @@ async function tryRecoverFromFallback() {
   // If Chrome is not even answering raw CDP, playwright will not connect either — skip the
   // (bounded but non-zero) attempt and let the fallback's own probe report the dead Chrome.
   if (!await rawCdpAlive()) return false;
+  // 🔴 Look again after that await: another request may have recovered meanwhile, and the
+  //    close below would then drop the browser it just attached.
+  if (!reconnectFailed) return !!(browser && browser.isConnected());
+  if (reconnecting) return false;
   reconnecting = true;
   try {
-    // Drop any stale handle so connect() actually re-attaches instead of trusting isConnected()
+    // Drop any stale handle so the attach below is fresh instead of trusting isConnected()
     // on a corpse (the half-dead case). A fresh socket is the only proof playwright is back.
     if (browser) { const b = browser; b.close().catch(() => {}); }
     browser = null; ctx = null; tabs.clear();
@@ -487,8 +513,8 @@ async function tryRecoverFromFallback() {
     reconnecting = false;
   }
   // 🔴 Hold the fresh handle in a LOCAL, not the shared `browser`, until it is fully wired.
-  //    connectOverCDPBounded() awaits, and during that await a previous connection's
-  //    'disconnected' handler can fire and set the shared `browser` to null — then
+  //    connectOverCDPBounded() awaits, and during that await another request can set the
+  //    shared `browser` to null (before 0.42.1 an old connection's 'disconnected' could too) — then
   //    `browser.contexts()` below crashes on null even though THIS attach succeeded (idifference
   //    2026-09-06, engine.js:335). Reading contexts off the local is immune to that race.
   let b;
@@ -497,10 +523,10 @@ async function tryRecoverFromFallback() {
   } catch { return false; }                            // still dead — caller uses the fallback
   if (!b) return false;
   const c = b.contexts()[0];
-  if (!c) return false;
+  if (!c) { b.close().catch(() => {}); return false; }
   browser = b; ctx = c;
   tabs.clear();
-  browser.on('disconnected', () => { browser = null; ctx = null; tabs.clear(); });
+  b.on('disconnected', () => { if (browser === b) { browser = null; ctx = null; tabs.clear(); } });
   clearDegraded();
   console.error(`[recover] ${new Date().toISOString()} playwright reconnected — leaving the raw-CDP fallback`);
   return true;
@@ -543,15 +569,21 @@ async function connect(_reconnecting) {
         //        a network boundary, e.g. Windows Chrome ↔ WSL2 over Tailscale). Reported
         //        2026-09-04: connectOverCDP timed out for hours while raw CDP stayed instant.
         //        A single fresh connectOverCDP on a NEW socket recovers it.
-        //    So try to reconnect exactly ONCE: drop the stale browser and reconnect. If
+        //    So try to reconnect exactly ONCE: a fresh attach (any stale handle is dropped). If
         //    that succeeds it was half-dead (recovered); if it times out again it is world
         //    buildup, and only then do we tell the caller to restart Chrome. The one retry
         //    costs one extra world, which is the price of telling the two apart.
         // 🔴 Mark "in progress" BEFORE the await, so concurrent requests that arrive while
         //    this reconnect is running see it and do not each launch their own.
+        // 🔴 Our own attach failed, so a connected `browser` here was attached by another
+        //    request while we waited on rawCdpAlive(): it is fresh, use it — closing it
+        //    would throw away a working connection and attach yet another.
+        if (browser && browser.isConnected()) return;
         reconnecting = true;
-        console.error(`[reconnect] ${new Date().toISOString()} connectOverCDP timed out but raw CDP is up — dropping the browser handle and reconnecting once`);
+        console.error(`[reconnect] ${new Date().toISOString()} connectOverCDP timed out but raw CDP is up — reconnecting once`);
         try {
+          // 🔵 A half-dead browser still reports connected, so it returned above; what can be
+          //    left here is a handle that already disconnected. The close stays guarded anyway:
           // 🔴 Closing a half-dead browser can hang forever waiting for a CDP reply that
           //    never comes (puppeteer #5331), and worse, playwright may reject the close in
           //    the BACKGROUND after we have moved on — an unhandled rejection that took the
@@ -559,12 +591,12 @@ async function connect(_reconnecting) {
           //    only [act-error] restart-Chrome in the log, no rawcdp error → it died before
           //    the fallback). So: attach a catch to the close promise so a late rejection is
           //    swallowed, and do not await it past a short timeout.
-          if (browser) {
-            const b = browser;
+          const b = browser;
+          if (b) {
             const closed = b.close().catch(() => {});   // catch handles a late background reject
             await Promise.race([closed, new Promise((r) => { setTimeout(r, 2000); })]);
           }
-          browser = null; ctx = null;
+          if (browser === b) { browser = null; ctx = null; }
           return await connect(true);
         } finally {
           reconnecting = false;   // clear whether the reconnect succeeded or threw
@@ -616,20 +648,22 @@ async function connect(_reconnecting) {
     }
     throw e;
   }
-  // 🔴 The attach at line ~237 assigns the shared `browser`, and connectOverCDPBounded() awaits.
-  //    During that await a PREVIOUS connection's 'disconnected' handler can fire and null the
-  //    shared `browser` — so even though this attach succeeded, `browser` may already be null
-  //    here and `browser.contexts()` crashes on null (idifference 2026-09-06: `Cannot read
+  // 🔴 The attach above assigns the shared `browser`, and connectOverCDPBounded() awaits.
+  //    A PREVIOUS connection's 'disconnected' handler once nulled it (the handlers now check
+  //    identity, and the assignment and this read share a tick), so this guard should no
+  //    longer fire. It stays because a null here would crash `browser.contexts()` (idifference 2026-09-06: `Cannot read
   //    properties of null (reading 'contexts')` five minutes into a fresh engine, while Chrome
-  //    was being killed and restarted so 'disconnected' events were in flight). Snapshot it and
-  //    guard: if it went away mid-attach, mark degraded and let the caller fall back rather than
-  //    dereference null.
+  //    was being killed and restarted so 'disconnected' events were in flight). Pure defence:
+  //    with no `b`, mark degraded and let the caller fall back rather than dereference null.
   const b = browser;
   if (!b) { reconnectFailed = true; throw needsFallbackError(); }
   ctx = b.contexts()[0];
-  if (!ctx) throw new Error('CDP has no context — Chrome is in a bad state.');
+  // A browser with no context is unusable: close it rather than keep it as if attached.
+  if (!ctx) { browser = null; b.close().catch(() => {}); throw new Error('CDP has no context — Chrome is in a bad state.'); }
   tabs.clear();
-  b.on('disconnected', () => { browser = null; ctx = null; tabs.clear(); });
+  // 🔴 Only if it is still the browser in use: an old connection closing late must not null a
+  //    live one (that sent the next request to attach yet again).
+  b.on('disconnected', () => { if (browser === b) { browser = null; ctx = null; tabs.clear(); } });
 }
 
 // 🔴 If the user has several profiles open, the same CDP shows windows for

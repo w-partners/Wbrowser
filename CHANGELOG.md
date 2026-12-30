@@ -5,6 +5,17 @@ has the detail.
 
 ---
 
+## 0.42.1 — 2026-12-30
+
+- The engine no longer piles up connections to Chrome. When the browser link dropped and several
+  commands arrived at once, each one attached on its own and only the last connection was kept; the
+  others stayed open, each attached to every tab, for the life of the engine. On a busy machine one
+  engine was found holding 27 connections where a quiet one holds 2-3. Commands that arrive while an
+  attach is running now share it, and a connection that is replaced, unusable (no context) or lands
+  after its attempt was given up is closed. Closing only disconnects: no tab is closed and Chrome keeps
+  running.
+- Restart the engine (`wb down && wb up`) to let go of connections an older engine is holding.
+
 ## 0.42.0 — 2026-12-29
 
 - Every look at a page now says how long ago the last input on it was: `sinceInputMs` in the reply,
