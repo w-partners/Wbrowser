@@ -5,6 +5,34 @@ has the detail.
 
 ---
 
+## 0.43.0 — 2026-12-31
+
+- A page with a video or a recording on it is now watched and listened to by default. `go` (and any
+  read) answers at once and says the analysis has started; it runs behind the reply. The first read
+  after it is ready carries the result, and `wb video '<url>'` — the reply prints the exact line —
+  waits for it. Three parts, all local: frames to look at, what is said, and what is heard.
+- New: sounds other than speech are named (music, applause, an engine …) with loudness, through
+  `earshot` when it is installed. A clip over 21 seconds is heard in three
+  places (start, middle, end; 7 seconds each). Without it the reply says so.
+- New: audio pages and audio files work (`wb video` used to need a picture). A clip with no sound
+  track says so instead of failing.
+- New MCP tool `browser_video`; MCP clients could not reach this at all before.
+- The site's own captions in the spoken language are used first (YouTube); else speech is transcribed
+  locally. `--whisper <model>` always transcribes.
+- A long transcript is written whole to `transcript.txt` beside the frames, and the path is printed;
+  before, everything after line 40 was out of reach from `wb`.
+- Frames of a long clip are listed in the order they appear (`kf_10370` used to come before `kf_1794`).
+- `wb down` also stops a running transcription.
+- Speech uses the Whisper `small` model when it is already on the machine (better Korean and accents),
+  else `base` as before. Nothing is downloaded for it.
+- Not started on its own: clips over 10 minutes, live streams, feeds and search lists, profiles,
+  silent background loops, notification sounds. `wb video` still does the long ones.
+- One speech or sound job at a time on the whole machine, at low priority. The downloaded clip is
+  deleted after an automatic run; frames are kept a day. `WBROWSER_AUTOMEDIA=0` turns the automatic
+  part off.
+- Limits: a video behind a login fails with the reason (your cookies are not handed to the
+  downloader). The page address is requested a second time, from outside the browser.
+
 ## 0.42.1 — 2026-12-30
 
 - The engine no longer piles up connections to Chrome. When the browser link dropped and several

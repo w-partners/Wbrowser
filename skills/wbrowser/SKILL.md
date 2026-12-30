@@ -84,6 +84,19 @@ number exists on the page. Such posts carry `countsApprox: true` — when you se
 "about". Without it, the number is measured.
 🔵 Threads drops all four counts when it cannot read all four — missing beats mislabelled.
 
+### 🔴 A page with video or audio is analysed on its own (v0.43.0)
+
+`go`/`read` start it behind the reply and print the line that waits for it. Run that line before you
+say what the page is about — text alone is half the page:
+
+```bash
+wb go https://youtube.com/watch?v=…     # "🎬 … it is being watched and listened to now"
+wb video 'https://youtube.com/watch?v=…'  # frames to Read + what is said + what is heard
+```
+🔵 Use the printed address: a player moves on to the next clip by itself.
+🔵 Audio-only pages too. Over 10 minutes, live, feeds and profiles are not started on their own.
+🔴 Heard labels (`Music 80%`) are a model's guess from up to 21s (start, middle, end). Report them as such.
+
 ### 🔴 Never answer "I can't see the video" — `wb video` exists
 
 If a post holds a video, reading the text and stopping is reading **half the post**.

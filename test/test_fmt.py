@@ -116,3 +116,14 @@ def test_a_go_that_did_not_go_fails_and_shows_the_reply():
     ok = subprocess.run([sys.executable, str(FMT)], input=json.dumps({"done": ["goto https://e.com"]}),
                         capture_output=True, text=True, env=env)
     assert ok.returncode == 0 and "goto https://e.com" in ok.stdout
+
+
+def test_media_says_running_with_the_exact_address_and_prints_the_result():
+    out = run({"done": ["read"], "media": {"state": "running", "url": "https://e.com/a'b"}})
+    assert "wb video 'https://e.com/a%27b'" in out
+    out = run({"done": ["read"], "media": {"state": "done", "url": "https://e.com", "video": {
+        "audioOnly": True, "title": "T", "transcript": {"language": "ko", "segments": [{"start": 1, "text": "안녕"}]},
+        "sounds": {"labels": [{"label": "Music", "p": 0.8}], "heardSeconds": 21, "loudnessLufs": -14}}}})
+    assert "🎧 T" in out and "안녕" in out and "Music 80%" in out and "heard 21s" in out
+    out = run({"done": ["read"], "media": {"state": "failed", "url": "https://e.com", "error": "login needed"}})
+    assert "login needed" in out

@@ -93,7 +93,7 @@ function get(path, timeoutMs = 30000) {
 // Attach agent to every act call — so the banner and journal record who did it.
 // Typing is human-paced with no speed-up, so the limit grows with the text (human.typeBudgetMs).
 const act = (cmd) => post('/act', { agent: AGENT, ...cmd },
-  120000 + require('./human').typeBudgetMs(JSON.stringify(cmd.type || '').length));
+  (cmd.video ? 900000 : 120000) + require('./human').typeBudgetMs(JSON.stringify(cmd.type || '').length));
 
 // ---------------------------------------------------------------- tool definitions
 
@@ -101,7 +101,9 @@ const act = (cmd) => post('/act', { agent: AGENT, ...cmd },
 const INSTRUCTIONS = 'Replies carry sinceInputMs: how long after your last click, typing or key press the page was read. '
   + 'If the effect of that input is not on the page yet, do not repeat it: look again with browser_read until at least '
   + '1000 ms have passed. Repeating too early often undoes the first one or does it twice. Repeat only after that, or '
-  + 'when the page shows it failed. Never act on something you have not seen on the page.';
+  + 'when the page shows it failed. Never act on something you have not seen on the page. '
+  + 'A page with video or audio is watched and listened to on its own: when a reply has media.state "running", call '
+  + 'browser_video with media.url before you say what the page is about.';
 
 const TOOLS = [
   {
@@ -131,6 +133,19 @@ const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: { tab: { type: 'string' }, account: { type: 'string' } },
+    },
+  },
+  {
+    name: 'browser_video',
+    description: 'What is in the video or audio on the current page (or at url): frame images to look at '
+      + '(file paths), what is said, and what sounds are heard. Runs locally. Waits for the analysis that '
+      + 'started when the page was opened; can take minutes.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        url: { type: 'string', description: 'a page or file address; the current page when omitted. Pass media.url: a player may have moved on by itself' },
+        tab: { type: 'string' }, account: { type: 'string' },
+      },
     },
   },
   {
@@ -255,6 +270,8 @@ async function runTool(name, a) {
       return textOut(await act({ ...common, goto: a.url, read: true, keep: a.keep }));
     case 'browser_read':
       return textOut(await act({ ...common, read: true }));
+    case 'browser_video':
+      return textOut(await act({ ...common, video: a.url || true }));
     case 'browser_click':
       return textOut(await act({ ...common, click: a.selector, idem: a.idem, wait: 1200, read: true }));
     case 'browser_type':

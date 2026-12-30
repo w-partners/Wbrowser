@@ -72,12 +72,12 @@ function frameCount(seconds, max) {
 async function probe(pageUrl) {
   const ytdlp = findBin('yt-dlp');
   const { stdout } = await run(ytdlp, [
-    '--no-warnings', '--skip-download', '--no-playlist',
-    '--print', '%(title)s\t%(duration)s\t%(width)s\t%(height)s\t%(ext)s\t%(uploader)s',
+    '--no-warnings', '--skip-download', '--no-playlist', '-I', '1',
+    '--print', '%(title)s\t%(duration)s\t%(width)s\t%(height)s\t%(ext)s\t%(uploader)s\t%(is_live)s\t%(language)s',
     pageUrl,
   ], { timeout: 120000 });
   const line = stdout.trim().split('\n').filter(Boolean)[0] || '';
-  const [title, duration, width, height, ext, uploader] = line.split('\t');
+  const [title, duration, width, height, ext, uploader, live, lang] = line.split('\t');
   return {
     title: title || null,
     seconds: duration && duration !== 'NA' ? Number(duration) : null,
@@ -85,6 +85,8 @@ async function probe(pageUrl) {
     height: height && height !== 'NA' ? Number(height) : null,
     ext: ext || null,
     uploader: uploader && uploader !== 'NA' ? uploader : null,
+    ...(live === 'True' ? { live: true } : {}),
+    ...(lang && lang !== 'NA' ? { lang } : {}),
   };
 }
 
@@ -93,17 +95,17 @@ async function download(pageUrl, outDir) {
   fs.mkdirSync(outDir, { recursive: true });
   const tmpl = path.join(outDir, 'video.%(ext)s');
   await run(ytdlp, [
-    '--no-warnings', '--no-playlist', '--no-progress',
+    '--no-warnings', '--no-playlist', '-I', '1', '--no-progress', '--max-filesize', '1G',
     // 🔵 Cap the height. A 4K download to make 14 thumbnails is pure waste, and on a slow
     //    link it turns a 20-second command into a timeout.
-    '-f', 'bv*[height<=720]+ba/b[height<=720]/bv*+ba/b',
+    '-f', 'bv*[height<=720]+ba/b[height<=720]/bv*+ba/b/ba',
     '--merge-output-format', 'mp4',
     '-o', tmpl, pageUrl,
   ], { timeout: 600000 });
   const files = fs.readdirSync(outDir).filter((f) => /^video\./.test(f));
   // prefer the merged mp4
   const pick = files.find((f) => f.endsWith('.mp4')) || files[0];
-  if (!pick) throw new Error('yt-dlp finished but no video file was produced');
+  if (!pick) throw new Error('yt-dlp finished but no media file was produced');
   return path.join(outDir, pick);
 }
 
@@ -129,7 +131,7 @@ async function extractFrames(videoPath, framesDir, wanted) {
     '-vsync', '0', '-frame_pts', '1',
     '-vf', 'scale=512:-2',
     '-q:v', '4',
-    path.join(framesDir, 'kf_%04d.jpg'),
+    path.join(framesDir, 'kf_%09d.jpg'),
   ], { timeout: 300000 });
   let frames = fs.readdirSync(framesDir).filter((f) => f.endsWith('.jpg')).sort();
   // 🔴 A static screen recording can yield 2 keyframes for a 5-minute video. Falling back
@@ -145,7 +147,7 @@ async function extractFrames(videoPath, framesDir, wanted) {
       '-loglevel', 'error', '-i', videoPath,
       '-vf', `fps=${fps.toFixed(4)},scale=512:-2`,
       '-q:v', '4',
-      path.join(framesDir, 'kf_%04d.jpg'),
+      path.join(framesDir, 'kf_%09d.jpg'),
     ], { timeout: 300000 }).catch(() => {});
     frames = fs.readdirSync(framesDir).filter((f) => f.endsWith('.jpg')).sort();
   }
@@ -173,16 +175,66 @@ async function extractFrames(videoPath, framesDir, wanted) {
 const WHISPER_SNIPPET = `
 import json, sys
 from faster_whisper import WhisperModel
-model_size = sys.argv[2] if len(sys.argv) > 2 else "base"
-m = WhisperModel(model_size, device="cpu", compute_type="int8")
+def load(name, **kw):
+    return WhisperModel(name, device="cpu", compute_type="int8", **kw)
+if len(sys.argv) > 2:
+    m = load(sys.argv[2])
+else:
+    # small reads Korean and accents much better than base; use it when it is already here,
+    # never download 460 MB nobody asked for.
+    try:
+        m = load("small", local_files_only=True)
+    except Exception:
+        m = load("base")
 segs, info = m.transcribe(sys.argv[1], beam_size=1)
 out = [{"start": round(s.start, 1), "end": round(s.end, 1), "text": s.text.strip()} for s in segs]
 print(json.dumps({"language": info.language, "confidence": round(info.language_probability, 2),
                   "segments": out}, ensure_ascii=False))
 `;
 
-async function transcribe(videoPath, { model = 'base' } = {}) {
-  const { stdout } = await run('python3', ['-c', WHISPER_SNIPPET, videoPath, model],
+// 🔴 Speech and sound recognition each hold 0.5–1.4 GB and every core they get. Each agent has
+//    its own engine, so "one at a time" must hold for the machine, not for the process: they
+//    take turns on one file lock, at low priority. Without flock (macOS) only the per-engine
+//    order holds.
+function heavy(bin, args, opts) {
+  const lock = path.join(os.homedir(), '.wbrowser', 'media.lock');
+  const flock = findBin('flock');
+  if (!flock.includes('/')) return run('nice', ['-n', '10', bin, ...args], opts);
+  fs.mkdirSync(path.dirname(lock), { recursive: true });
+  const locked = [flock, '--no-fork', lock, 'nice', '-n', '10', bin, ...args];
+  // Die with the engine. Measured 2026-12-31: after `wb down` a transcription kept three cores
+  // busy for minutes, holding the lock, for a result nobody could receive any more.
+  const setpriv = findBin('setpriv');
+  if (setpriv.includes('/')) locked.unshift(setpriv, '--pdeathsig', 'TERM');
+  return run(locked[0], locked.slice(1), opts);
+}
+
+// YouTube already has the words of most clips, in the language spoken. Seconds instead of
+// minutes: a 9-minute clip was still transcribing after 3.5 minutes on a busy machine.
+function readCaptions(json, lang) {
+  const segments = (JSON.parse(json).events || [])
+    .map((e) => ({
+      start: Math.round((e.tStartMs || 0) / 100) / 10,
+      end: Math.round(((e.tStartMs || 0) + (e.dDurationMs || 0)) / 100) / 10,
+      text: (e.segs || []).map((s) => s.utf8 || '').join('').replace(/\s+/g, ' ').trim(),
+    })).filter((s) => s.text);
+  return segments.length ? { language: lang, source: 'captions', segments } : null;
+}
+
+async function captions(pageUrl, lang, outDir) {
+  if (!lang || !/^[\w-]+$/.test(lang)) return null;
+  try {
+    await run(findBin('yt-dlp'), ['--no-warnings', '--no-playlist', '-I', '1', '--skip-download',
+      '--write-subs', '--write-auto-subs', '--sub-langs', `${lang},${lang}-orig`, '--sub-format', 'json3',
+      '-o', path.join(outDir, 'captions'), pageUrl], { timeout: 60000 });
+  } catch { /* one language may have come before the error; without any we transcribe */ }
+  const file = [`captions.${lang}.json3`, `captions.${lang}-orig.json3`]
+    .map((f) => path.join(outDir, f)).find((f) => fs.existsSync(f));
+  try { return file ? readCaptions(fs.readFileSync(file, 'utf8'), lang) : null; } catch { return null; }
+}
+
+async function transcribe(videoPath, { model } = {}) {
+  const { stdout } = await heavy('python3', ['-c', WHISPER_SNIPPET, videoPath, ...(model ? [model] : [])],
     { timeout: 900000 });
   return JSON.parse(stdout.trim().split('\n').pop());
 }
@@ -194,32 +246,90 @@ async function haveWhisper() {
   } catch { return false; }
 }
 
-// The whole job: page URL in, frames on disk out.
+// What the sound is, besides words: music, applause, an engine, silence. `earshot` (optional,
+// local) names it; loudness comes with it.
+// 🔵 Listening costs 3–4 times the length of the sound on a busy machine (60s took over 200s,
+//    2026-12-31). A longer clip is heard in three places instead: start, middle, end.
+const PART = 7;
+async function hear(file, seconds, outDir) {
+  const sampled = seconds > PART * 3;
+  let heard = file;
+  if (sampled) {
+    heard = path.join(outDir, 'heard.wav');
+    const at = [0, (seconds - PART) / 2, seconds - PART].map((t) => `between(t,${t.toFixed(1)},${(t + PART).toFixed(1)})`);
+    await run(findBin('ffmpeg'), ['-loglevel', 'error', '-y', '-i', file, '-vn',
+      '-af', `aselect='${at.join('+')}',asetpts=N/SR/TB`, heard], { timeout: 300000 });
+  }
+  const { stdout } = await heavy(findBin('earshot'), ['describe', heard, '--json', '--top', '1'], { timeout: 900000 });
+  const d = JSON.parse(stdout);
+  const m = d.measurements || {};
+  return {
+    labels: (d.audioset || []).filter((x) => x.p >= 0.1).slice(0, 8).map((x) => ({ label: x.label, p: Math.round(x.p * 100) / 100 })),
+    loudnessLufs: m.lufs ?? null, peakDb: m.peak_dbfs ?? null,
+    ...(sampled ? { heardSeconds: PART * 3 } : {}),
+  };
+}
+
+async function streamsOf(file) {
+  const { stdout } = await run(findBin('ffprobe'), ['-v', 'error', '-show_entries',
+    'stream=codec_type', '-of', 'csv=p=0', file], { timeout: 30000 });
+  return new Set(stdout.split(/[\s,]+/));
+}
+
+// Automatic runs leave a folder each. Drop those older than a day (only our own prefix).
+function sweep() {
+  for (const d of fs.readdirSync(os.tmpdir()).filter((x) => x.startsWith('wbauto-'))) {
+    const p = path.join(os.tmpdir(), d);
+    try { if (Date.now() - fs.statSync(p).mtimeMs > 86400000) fs.rmSync(p, { recursive: true, force: true }); } catch { /* another engine got it */ }
+  }
+}
+
+// The whole job: page URL in, frames, words and sounds out.
 async function grab(pageUrl, opts = {}) {
   if (!await have('yt-dlp')) {
     throw new Error('yt-dlp is not installed — it is what knows how to get the real stream '
       + 'behind a blob: URL. Install it (pipx install yt-dlp) and run this again.');
   }
-  const outDir = opts.outDir || fs.mkdtempSync(path.join(os.tmpdir(), 'wbvideo-'));
-  const meta = await probe(pageUrl);
+  let from = pageUrl;
+  let meta;
+  try { meta = await probe(pageUrl); } catch (e) {
+    // The site is not one yt-dlp knows, but the page's own player had a plain address.
+    if (!opts.src) throw e;
+    from = opts.src;
+    try { meta = await probe(from); } catch { throw e; }
+  }
+  if (opts.auto && (meta.live || meta.seconds > opts.maxSeconds)) {
+    return { ...meta, skipped: meta.live ? 'a live stream has no end to wait for'
+      : `${Math.round(meta.seconds / 60)} minutes long — not started on its own` };
+  }
+  if (opts.auto) sweep();
+  const outDir = opts.outDir || fs.mkdtempSync(path.join(os.tmpdir(), opts.auto ? 'wbauto-' : 'wbvideo-'));
   const maxFrames = Number(opts.maxFrames) > 0 ? Number(opts.maxFrames) : 30;
   const wanted = frameCount(meta.seconds, maxFrames);
 
   const result = { ...meta, dir: outDir, frames: [], video: null };
   if (opts.metaOnly) return result;
 
-  result.video = await download(pageUrl, path.join(outDir, 'download'));
+  result.video = await download(from, path.join(outDir, 'download'));
   if (!await have('ffmpeg')) {
     result.note = 'Downloaded the video, but ffmpeg is missing so there are no frames to look '
       + 'at. Install ffmpeg to see inside the video.';
     return result;
   }
-  result.frames = await extractFrames(result.video, path.join(outDir, 'frames'), wanted);
+  const streams = await streamsOf(result.video);
+  if (!result.seconds) result.seconds = await durationOf(result.video);
+  if (streams.has('video')) result.frames = await extractFrames(result.video, path.join(outDir, 'frames'), wanted);
+  else result.audioOnly = true;
 
   // 🔵 Frames show what is on screen; the transcript is what was said. A talking-head clip
   //    is almost entirely the latter, and frames alone would report a face for 40 seconds.
-  if (opts.transcribe !== false) {
-    if (await haveWhisper()) {
+  if (!streams.has('audio')) {
+    result.transcript = { segments: [], note: 'no sound track in this clip' };
+  } else if (opts.transcribe !== false) {
+    const written = opts.whisperModel ? null : await captions(from, meta.lang, outDir);
+    if (written) {
+      result.transcript = written;
+    } else if (await haveWhisper()) {
       try {
         const t = await transcribe(result.video, { model: opts.whisperModel });
         // 🔴 An empty transcript is a real answer ("this clip has no speech"), not a failure.
@@ -236,8 +346,21 @@ async function grab(pageUrl, opts = {}) {
       result.transcriptError = 'faster-whisper is not installed, so there is no transcript — '
         + 'frames only. Install it with: pip install faster-whisper (runs locally, no API key).';
     }
+    if (await have('earshot')) {
+      try { result.sounds = await hear(result.video, result.seconds, outDir); } catch (e) { result.soundsError = `sound analysis failed: ${e.message}`; }
+    } else {
+      result.soundsError = 'earshot is not installed, so sounds other than speech are not named. '
+        + 'Install it with: uv tool install "earshot[listen] @ git+https://github.com/Leonxlnx/earshot"';
+    }
   }
+  const segs = (result.transcript && result.transcript.segments) || [];
+  if (segs.length) {
+    result.transcriptFile = path.join(outDir, 'transcript.txt');
+    fs.writeFileSync(result.transcriptFile, segs.map((s) => `[${s.start}] ${s.text}`).join('\n'));
+  }
+  // Nobody asked for the file itself on an automatic run; the frames stay.
+  if (opts.auto) { fs.rmSync(result.video, { force: true }); result.video = null; }
   return result;
 }
 
-module.exports = { grab, probe, frameCount, findBin, transcribe, haveWhisper };
+module.exports = { grab, readCaptions, probe, frameCount, findBin, transcribe, haveWhisper };

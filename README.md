@@ -377,7 +377,7 @@ Then just talk to your assistant:
 > *"Open my dashboard and summarize today's numbers."*
 > *"What's in my cart on that shopping site?"*
 
-**Tools:** `browser_open` `browser_read` `browser_click` `browser_type` `browser_press`
+**Tools:** `browser_open` `browser_read` `browser_video` `browser_click` `browser_type` `browser_press`
 `browser_upload` `browser_eval` `browser_console` `browser_screenshot` `browser_tabs` `browser_status`
 
 > 🔴 **The remote server refuses to start without a token.** This isn't optional —

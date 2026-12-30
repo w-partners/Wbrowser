@@ -36,6 +36,7 @@ const identity = require('./identity');
 const workerua = require('./workerua');
 const challenge = require('./challenge');
 const idem = require('./idem');
+const mediawatch = require('./mediawatch');
 const owners = require('./owners');
 const tablife = require('./tablife');
 const ownbrowser = require('./ownbrowser');
@@ -1582,6 +1583,7 @@ async function actViaRawCDP(cmd, tab) {
           .map(function(b){return (b.innerText||(/^(button|submit|reset)$/i.test(b.type||'')?b.value:'')||'').trim().slice(0,40)}).filter(Boolean);
         return {url:location.href,title:document.title,text:txt,links:links,buttons:buttons};
       })()`);
+      if (!result.reconnect) result.media = await mediawatch.look((js) => raw.evaluate(js));
     }
     if (cmd.shot) { result.screenshot_b64 = await raw.screenshot(!!cmd.fullPage); done.push('shot'); }
     // 🔴 Refuse what this lane cannot do, instead of answering 200 as though it did.
@@ -1844,9 +1846,8 @@ async function act(cmd) {
   //    most wants a path that does not depend on playwright. Serve it before the tab lookup.
   //    🔵 Bare `wb video` (no URL) still needs the tab — it has to ask the page where it is.
   if (typeof cmd.video === 'string' && /^https?:/.test(cmd.video)) {
-    const vid = require('./video');
     try {
-      return { ok: true, did: ['video'], video: await vid.grab(cmd.video, { maxFrames: cmd.maxFrames, whisperModel: cmd.whisper, transcribe: !cmd.noTranscript }) };
+      return { ok: true, did: ['video'], video: await mediawatch.get(cmd.video, { maxFrames: cmd.maxFrames, whisperModel: cmd.whisper, transcribe: !cmd.noTranscript }) };
     } catch (e) {
       return { ok: true, did: ['video'], video: { error: e.message, pageUrl: cmd.video } };
     }
@@ -2235,11 +2236,10 @@ async function act(cmd) {
     //    then cut frames the agent can actually look at with Read.
     // 🔵 Deliberately URL-based: no Chrome call, so it also works on the raw-CDP fallback
     //    and adds no utility world.
-    const vid = require('./video');
     const target = typeof cmd.video === 'string' && /^https?:/.test(cmd.video)
       ? cmd.video : page.url();
     try {
-      const got = await vid.grab(target, { maxFrames: cmd.maxFrames, whisperModel: cmd.whisper, transcribe: !cmd.noTranscript });
+      const got = await mediawatch.get(target, { maxFrames: cmd.maxFrames, whisperModel: cmd.whisper, transcribe: !cmd.noTranscript });
       result.video = got;
       done.push(`video (${got.frames.length} frames)`);
     } catch (e) {
@@ -2538,6 +2538,8 @@ async function act(cmd) {
       } catch (e) { result.autologin = { error: `automatic login not done: ${e.message.split('\n')[0]}` }; }
     }
   }
+  // A video or a recording on the page: start watching it now, hand over what is ready.
+  if (result.page && !result.reconnect) result.media = await mediawatch.look((js) => page.evaluate(js));
   if (cmd.shot) {
     try {
       const buf = await Promise.race([

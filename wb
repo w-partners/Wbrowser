@@ -695,7 +695,9 @@ print('   → ' + (c.get('file') or '?'))
     # 🔴 Print the frame paths plainly, one per line. The agent's next move is to Read
     #    each one — that is the whole point of the command — and a JSON blob it has to
     #    unpack first is a step where it gives up and says "I can't see the video".
-    _post "$(_json "$cmd" "$@")" | python3 -c "
+    # Watching, transcribing and listening take minutes on a busy machine, not two.
+    WIN_TIMEOUT="${WIN_TIMEOUT:-900}"
+    _post "$(_json "$cmd" "$@")" | PYTHONPATH="$DIR" python3 -c "
 import json, sys
 raw = sys.stdin.read()
 try:
@@ -719,35 +721,8 @@ if v.get('error'):
     print('❌ ' + v['error'])
     print('   page: ' + (v.get('pageUrl') or '?'))
     sys.exit(1)
-bits = []
-if v.get('title'):    bits.append(v['title'][:70])
-if v.get('uploader'): bits.append('by ' + v['uploader'])
-if v.get('seconds'):  bits.append('%ss' % v['seconds'])
-if v.get('width'):    bits.append('%sx%s' % (v['width'], v['height']))
-print('🎬 ' + '  ·  '.join(bits) if bits else '🎬 video')
-if v.get('note'): print('🔵 ' + v['note'])
-t = v.get('transcript')
-if t is not None:
-    segs = t.get('segments') or []
-    if segs:
-        print()
-        print('🎙️ transcript (%s, local — no API):' % t.get('language') or '?')
-        for sg in segs[:40]:
-            print('   [%5.1f] %s' % (sg.get('start') or 0, sg.get('text') or ''))
-        if len(segs) > 40: print('   … %d more segments in the JSON' % (len(segs)-40))
-    else:
-        print()
-        print('🎙️ ' + (t.get('note') or 'no speech'))
-elif v.get('transcriptError'):
-    print()
-    print('🔵 ' + v['transcriptError'])
-frames = v.get('frames') or []
-if frames:
-    print()
-    print('%d frames — Read these to see inside the video:' % len(frames))
-    for f in frames: print('  ' + f)
-elif v.get('video'):
-    print('  file: ' + v['video'])
+import fmt
+fmt.video(v)
 "
     ;;
   tabs)

@@ -17,6 +17,75 @@ def sel_of(x):
     return x.get("tag") or "?"
 
 
+def video(v):
+    """What is in a video or a recording: words, sounds, frames. Used by `wb video` and by a read."""
+    bits = []
+    if v.get("title"):
+        bits.append(v["title"][:70])
+    if v.get("uploader"):
+        bits.append("by " + v["uploader"])
+    if v.get("seconds"):
+        bits.append("%ss" % round(v["seconds"], 1))
+    if v.get("width"):
+        bits.append("%sx%s" % (v["width"], v["height"]))
+    icon = "🎧 " if v.get("audioOnly") else "🎬 "
+    print(icon + ("  ·  ".join(bits) or ("audio" if v.get("audioOnly") else "video")))
+    if v.get("note"):
+        print("🔵 " + v["note"])
+    t = v.get("transcript")
+    if t is not None:
+        segs = t.get("segments") or []
+        print()
+        if segs:
+            print("🎙️ transcript (%s, %s):" % (t.get("language") or "?",
+                  "the site's captions" if t.get("source") == "captions" else "local — no API"))
+            for sg in segs[:40]:
+                print("   [%5.1f] %s" % (sg.get("start") or 0, sg.get("text") or ""))
+            more = (t.get("total") or len(segs)) - 40
+            if more > 0:
+                print("   … %d more lines: %s" % (more, v.get("transcriptFile") or "in the JSON"))
+        else:
+            print("🎙️ " + (t.get("note") or "no speech"))
+    elif v.get("transcriptError"):
+        print()
+        print("🔵 " + v["transcriptError"])
+    s = v.get("sounds")
+    if s:
+        names = ", ".join("%s %d%%" % (x["label"], round(x["p"] * 100)) for x in s.get("labels") or [])
+        print("🔊 sounds%s: %s" % (" (heard %ds: start, middle, end)" % s["heardSeconds"] if s.get("heardSeconds") else "",
+                                  names or "nothing recognisable"))
+        if s.get("loudnessLufs") is not None:
+            print("   loudness %s LUFS, peak %s dB" % (s["loudnessLufs"], s.get("peakDb")))
+    elif v.get("soundsError"):
+        print("🔵 " + v["soundsError"])
+    frames = v.get("frames") or []
+    if frames:
+        print()
+        print("%d frames — Read these to see inside the video:" % len(frames))
+        for f in frames:
+            print("  " + f)
+    elif v.get("video"):
+        print("  file: " + v["video"])
+
+
+def media(m):
+    """The automatic analysis of what plays on the page that was just read."""
+    # The address, not "this page": a player moves on to the next clip by itself.
+    how = "wb video '%s'" % (m.get("url") or "").replace("'", "%27")
+    if m.get("video"):
+        print()
+        video(m["video"])
+    elif m.get("state") == "running":
+        print("  🎬 this page has video or audio — it is being watched and listened to now. "
+              "You have not read this page until you have the result; this waits for it:\n     " + how)
+    elif m.get("state") == "done":
+        print("  🎬 already analysed — again: " + how)
+    elif m.get("state") == "skipped":
+        print("  🎬 not analysed on its own: %s. To do it anyway: %s" % (m.get("why"), how))
+    else:
+        print("  🔴 the video/audio on this page could not be analysed: %s" % (m.get("error") or "?")[:300])
+
+
 def main():
     raw = sys.stdin.read()
     try:
@@ -136,6 +205,9 @@ def main():
             print("   🔴 %-22s %s" % (str(tag)[:22], (r.get("url") or "")[:80]))
         if not net:
             print("   (none)")
+
+    if d.get("media"):
+        media(d["media"])
 
     p = d.get("page")
     if not p:
