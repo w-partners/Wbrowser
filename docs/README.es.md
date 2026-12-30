@@ -549,6 +549,10 @@ Esta herramienta controla un navegador que contiene **todas tus sesiones**. Trá
 > Siempre activo, sin interruptor (`type --fast` se rechaza): un clic ~0,5 s, 100 caracteres latinos ~15–20 s, 100 coreanos 45 s o más.
 > Cada lectura tras una entrada dice cuánto hace de ella (`since last input: 1.4s`, `sinceInputMs`):
 > si su efecto aún no se ve, vuelve a leer durante al menos un segundo en vez de repetirla.
+> Una página con un vídeo o una grabación se ve y se escucha por defecto: la lectura responde al
+> momento, el análisis (fotogramas, lo que se dice, lo que se oye — todo local, con `yt-dlp`, `ffmpeg`
+> y, si están, `faster-whisper`/`earshot`) sigue detrás, y `wb video '<url>'` espera el resultado.
+> Los clips de más de 10 minutos y los directos no empiezan solos. `WBROWSER_AUTOMEDIA=0` lo desactiva.
 > Los elementos fuera de pantalla se alcanzan con la rueda del ratón, y solo se escribe en una
 > pestaña visible (una de fondo se trae al frente; una ventana minimizada se rechaza con 409).
 >

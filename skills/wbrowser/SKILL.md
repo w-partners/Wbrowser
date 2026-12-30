@@ -94,7 +94,7 @@ wb go https://youtube.com/watch?v=…     # "🎬 … it is being watched and li
 wb video 'https://youtube.com/watch?v=…'  # frames to Read + what is said + what is heard
 ```
 🔵 Use the printed address: a player moves on to the next clip by itself.
-🔵 Audio-only pages too. Over 10 minutes, live, feeds and profiles are not started on their own.
+🔵 Audio-only pages too. Over 10 minutes or of unknown length, live, feeds, profiles and a 4th clip while 3 wait are not started on their own — `wb video` does them.
 🔴 Heard labels (`Music 80%`) are a model's guess from up to 21s (start, middle, end). Report them as such.
 
 ### 🔴 Never answer "I can't see the video" — `wb video` exists

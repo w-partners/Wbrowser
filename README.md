@@ -710,6 +710,10 @@ This tool drives a browser that holds **all your logins**. Treat it accordingly.
 > so clicks and typing are slower than instant (a click ~0.5s, 100 latin characters ~15–20s, 100 Hangul characters 45s+).
 > Every look after an input says how long ago that input was (`since last input: 1.4s`, `sinceInputMs`) —
 > if its effect is not on the page yet, read again for at least a second instead of repeating it.
+> A page with a video or a recording on it is watched and listened to by default: the read answers
+> at once, the analysis (frames, what is said, what is heard — all local, through `yt-dlp`, `ffmpeg`
+> and optionally `faster-whisper`/`earshot`) runs behind it, and `wb video '<url>'` waits for the result.
+> Clips over 10 minutes and live streams are not started on their own. `WBROWSER_AUTOMEDIA=0` turns it off.
 > Off-screen elements are reached with the mouse wheel, and input only goes to a visible
 > tab (a background tab is brought forward; a minimized window is refused with 409).
 >

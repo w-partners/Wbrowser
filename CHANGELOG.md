@@ -25,13 +25,17 @@ has the detail.
 - `wb down` also stops a running transcription.
 - Speech uses the Whisper `small` model when it is already on the machine (better Korean and accents),
   else `base` as before. Nothing is downloaded for it.
-- Not started on its own: clips over 10 minutes, live streams, feeds and search lists, profiles,
-  silent background loops, notification sounds. `wb video` still does the long ones.
+- Not started on its own: clips over 10 minutes or of unknown length, live streams, feeds and search
+  lists, profiles, silent background loops, notification sounds, and a fourth clip while three are
+  in line. `wb video` still does all of these. A failed clip is tried again on a read ten minutes later.
+- Without `yt-dlp` the first page with media says so once, then reads stay quiet about it.
 - One speech or sound job at a time on the whole machine, at low priority. The downloaded clip is
   deleted after an automatic run; frames are kept a day. `WBROWSER_AUTOMEDIA=0` turns the automatic
   part off.
 - Limits: a video behind a login fails with the reason (your cookies are not handed to the
-  downloader). The page address is requested a second time, from outside the browser.
+  downloader). The page address is requested a second time, from outside the browser, and `yt-dlp`
+  follows what that page points to. The player's own address is refused when it names this machine
+  or the local network, but only by name: a public name that resolves to a private address is not caught.
 
 ## 0.42.1 — 2026-12-30
 

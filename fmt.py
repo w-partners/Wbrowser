@@ -82,6 +82,8 @@ def media(m):
         print("  🎬 already analysed — again: " + how)
     elif m.get("state") == "skipped":
         print("  🎬 not analysed on its own: %s. To do it anyway: %s" % (m.get("why"), how))
+    elif m.get("state") == "off":
+        print("  🎬 this page has video or audio, but %s" % m.get("why"))
     else:
         print("  🔴 the video/audio on this page could not be analysed: %s" % (m.get("error") or "?")[:300])
 

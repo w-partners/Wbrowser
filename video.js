@@ -206,7 +206,9 @@ function heavy(bin, args, opts) {
   // busy for minutes, holding the lock, for a result nobody could receive any more.
   const setpriv = findBin('setpriv');
   if (setpriv.includes('/')) locked.unshift(setpriv, '--pdeathsig', 'TERM');
-  return run(locked[0], locked.slice(1), opts);
+  // The timeout counts the wait for the lock too; with other engines in line, a job would be
+  // killed before it started. ponytail: a flat hour of extra allowance, a queue if that proves short.
+  return run(locked[0], locked.slice(1), { ...opts, timeout: opts.timeout + 3600000 });
 }
 
 // YouTube already has the words of most clips, in the language spoken. Seconds instead of
@@ -284,6 +286,12 @@ function sweep() {
   }
 }
 
+function autoSkip(meta, max) {
+  if (meta.live) return 'a live stream has no end to wait for';
+  if (!(meta.seconds > 0)) return 'its length is not known — not started on its own';
+  return meta.seconds > max ? `${Math.round(meta.seconds / 60)} minutes long — not started on its own` : null;
+}
+
 // The whole job: page URL in, frames, words and sounds out.
 async function grab(pageUrl, opts = {}) {
   if (!await have('yt-dlp')) {
@@ -298,10 +306,11 @@ async function grab(pageUrl, opts = {}) {
     from = opts.src;
     try { meta = await probe(from); } catch { throw e; }
   }
-  if (opts.auto && (meta.live || meta.seconds > opts.maxSeconds)) {
-    return { ...meta, skipped: meta.live ? 'a live stream has no end to wait for'
-      : `${Math.round(meta.seconds / 60)} minutes long — not started on its own` };
-  }
+  // 🔴 An unknown length is not a short one: a radio stream or a feed has none, and would download
+  //    until the 1 GB cap. Automatic runs start only on a length that is known and under the limit.
+  if (!(meta.seconds > 0) && opts.seconds > 0) meta.seconds = opts.seconds;
+  const skip = opts.auto && autoSkip(meta, opts.maxSeconds);
+  if (skip) return { ...meta, skipped: skip };
   if (opts.auto) sweep();
   const outDir = opts.outDir || fs.mkdtempSync(path.join(os.tmpdir(), opts.auto ? 'wbauto-' : 'wbvideo-'));
   const maxFrames = Number(opts.maxFrames) > 0 ? Number(opts.maxFrames) : 30;
@@ -309,7 +318,16 @@ async function grab(pageUrl, opts = {}) {
 
   const result = { ...meta, dir: outDir, frames: [], video: null };
   if (opts.metaOnly) return result;
+  if (!opts.auto) return analyse(result, from, meta, wanted, opts);
+  // An automatic run keeps the frames, not the clip (up to 1 GB) — also when it stops half-way.
+  try { return await analyse(result, from, meta, wanted, opts); } finally {
+    fs.rmSync(path.join(outDir, 'download'), { recursive: true, force: true });
+    result.video = null;
+  }
+}
 
+async function analyse(result, from, meta, wanted, opts) {
+  const outDir = result.dir;
   result.video = await download(from, path.join(outDir, 'download'));
   if (!await have('ffmpeg')) {
     result.note = 'Downloaded the video, but ffmpeg is missing so there are no frames to look '
@@ -317,7 +335,14 @@ async function grab(pageUrl, opts = {}) {
     return result;
   }
   const streams = await streamsOf(result.video);
-  if (!result.seconds) result.seconds = await durationOf(result.video);
+  // The file is the truth: the player's length may have been an ad in front of the real clip.
+  const real = await durationOf(result.video);
+  if (real) {
+    result.seconds = real;
+    wanted = frameCount(real, Number(opts.maxFrames) > 0 ? Number(opts.maxFrames) : 30);
+  }
+  const late = opts.auto && autoSkip({ seconds: result.seconds }, opts.maxSeconds);
+  if (late) { result.skipped = late; return result; }
   if (streams.has('video')) result.frames = await extractFrames(result.video, path.join(outDir, 'frames'), wanted);
   else result.audioOnly = true;
 
@@ -358,9 +383,7 @@ async function grab(pageUrl, opts = {}) {
     result.transcriptFile = path.join(outDir, 'transcript.txt');
     fs.writeFileSync(result.transcriptFile, segs.map((s) => `[${s.start}] ${s.text}`).join('\n'));
   }
-  // Nobody asked for the file itself on an automatic run; the frames stay.
-  if (opts.auto) { fs.rmSync(result.video, { force: true }); result.video = null; }
   return result;
 }
 
-module.exports = { grab, readCaptions, probe, frameCount, findBin, transcribe, haveWhisper };
+module.exports = { grab, have, autoSkip, readCaptions, probe, frameCount, findBin, transcribe, haveWhisper };
