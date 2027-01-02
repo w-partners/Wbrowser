@@ -296,6 +296,14 @@ const CONNECT_TIMEOUT = Number(process.env.WBROWSER_CONNECT_TIMEOUT || 30000);
 //    unclosed, each attached to every tab. Measured 2026-12-30 (a host at load 58): one engine held
 //    27 connections to Chrome after 299 reconnect lines, where a quiet engine holds 2-3.
 //    Callers that arrive while an attach is running now get that same browser.
+// 🔴 Given, not left to playwright. Without it, connectOverCDP opens the websocket and THEN awaits
+//    mkdtemp outside its own cleanup, so a timeout landing there leaves the socket open, never
+//    used and never closed. On a host at load ~400 every connect ran into its timeout: one engine
+//    held 5,887 such sockets (each 366 bytes out, 239 in — the handshake and nothing else), growing
+//    ~5 a minute (2027-01-02). With the folder given there is no await between open and cleanup.
+//    One folder per attach, removed when that connection ends — as playwright did (downloads land there).
+function newArtifactsDir() { return require('fs').mkdtempSync(path.join(os.tmpdir(), 'wbrowser-artifacts-')); }
+function dropArtifactsDir(dir) { try { require('fs').rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ } }
 let attaching = null;
 function connectOverCDPBounded() {
   if (!attaching) attaching = connectOnce().finally(() => { attaching = null; });
@@ -323,7 +331,9 @@ async function connectOnce() {
     //    🔵 Keep it below the outer race so a clean "websocket won't open" still fails fast
     //    with playwright's own message; the race only backstops the unbounded replay phase.
     const inner = Math.max(5000, Math.floor(CONNECT_TIMEOUT * 0.8));
-    const attempt = chromium.connectOverCDP(CDP, { timeout: inner });
+    const dir = newArtifactsDir();
+    const attempt = chromium.connectOverCDP(CDP, { timeout: inner, artifactsDir: dir });
+    attempt.then((b) => b.on('disconnected', () => dropArtifactsDir(dir)), () => dropArtifactsDir(dir));
     try {
       return await Promise.race([attempt, hardStop]);
     } catch (e) {
@@ -1013,10 +1023,12 @@ async function reapAgentTabs(ctx, agent) {
         new Promise((res) => { setTimeout(() => res(null), 600); }),
       ]);
     } catch { /* chrome:// / cross-origin — cannot ask, so treat as not-ours */ }
-    const tid = await targetIdOf(p);
+    const waiting = recording.has(p);
+    const tid = (await targetIdOf(p)) || targetIds.get(p);   // the record may have got it meanwhile
     const rec = tid && owners.get(CDP, tid);
     // 🔴 not opened by us and not on record → not an agent tab → leave it
     if (!openedPages.has(p) && !rec) continue;
+    if (!rec && (waiting || recording.has(p))) continue;   // its owner is still being recorded — not a leftover
     if (rec && (rec.taken || tablife.keptNow(rec) || rec.agent !== (agent || ''))) continue;
     // A page that did not answer is not known to be blank, so it is only ever capped, never
     // closed as dead.
@@ -1182,7 +1194,8 @@ function idOf(page) {
 }
 // Chrome's own id for a tab. Capped: a hung tab must not stall whoever is scanning.
 const targetIds = new WeakMap();
-async function targetIdOf(page) {
+// 800ms for a reply that only needs the id in passing. Recording an owner waits longer (OWNER_ID_MS).
+async function targetIdOf(page, ms = 800) {
   if (targetIds.has(page)) return targetIds.get(page);
   const ask = (async () => {
     const s = await page.context().newCDPSession(page);
@@ -1192,8 +1205,14 @@ async function targetIdOf(page) {
       return targetInfo.targetId;
     } finally { s.detach().catch(() => {}); }
   })().catch(() => null);
-  return Promise.race([ask, new Promise((r) => { setTimeout(() => r(null), 800); })]);
+  let timer;
+  return Promise.race([ask, new Promise((r) => { timer = setTimeout(() => r(null), ms); })]).finally(() => clearTimeout(timer));
 }
+// 🔴 A tab on no record is skipped by the idle sweep, and once the engine that opened it restarts
+//    nothing closes it. At load ~400 Chrome took longer than 800ms to
+//    give an id, the record was dropped, and 577 tabs piled up in 58 hours (2027-01-02). So the
+//    record waits longer — the command is slower on a choking host, instead of leaving a tab for good.
+const OWNER_ID_MS = 15000;
 
 async function recordedDriver(page) {
   const tid = await targetIdOf(page);
@@ -1216,21 +1235,32 @@ function adoptPopups(page) {
       const own = tid && owners.get(CDP, tid);
       if (!own || own.taken) return;
       // One popup at a time: the one before goes (unless the popup is what opened this one).
+      // ponytail: two popups whose records are both still waiting for an id do not see each other and
+      //    both stay until the idle sweep. Only on a host slow enough to delay the id; fine until seen.
       const before = Object.entries(owners.load(CDP)).filter(([id, r]) => id !== tid && r.agent === own.agent && r.tab === 'popup').map(([id]) => id);
       recordOpened(p);
       tabs.set(`${own.agent}::popup`, p);
       wireLogging(p);
-      const rec = await recordOwner(p, own.agent, 'popup');
+      await recordOwner(p, own.agent, 'popup');
       if (!tablife.isBusy(own.agent, 'popup')) await tablife.shut(CDP, own.agent, before);
-      if (!rec) console.error(`[tabs] a popup of '${own.agent}' was not recorded (Chrome gave no id) — it will not be closed by itself`);
     } catch (e) { console.error(`[tabs] popup: ${e.message.split('\n')[0]}`); }
   };
   page.on('popup', (p) => { const j = adopt(p); adoptions.add(j); j.finally(() => adoptions.delete(j)); });
 }
 
+// ponytail: a /release that lands while the command that opened the tab still waits for its id
+//    (up to OWNER_ID_MS) can be followed by that record, so the sweep later closes the given-back
+//    tab. Releasing a tab whose opening command has not answered yet is rare; guard it if seen.
+// Pages whose record is on its way (up to OWNER_ID_MS): another agent's reaper must not take them.
+// Counted: two commands on the same tab can both be recording it.
+const recording = new WeakMap();
 async function recordOwner(page, agent, tabName, taken = false) {
-  const tid = await targetIdOf(page);
-  if (!tid) return false;
+  recording.set(page, (recording.get(page) || 0) + 1);
+  const tid = await targetIdOf(page, OWNER_ID_MS).finally(() => {
+    const n = recording.get(page) - 1;
+    if (n > 0) recording.set(page, n); else recording.delete(page);
+  });
+  if (!tid) { console.error(`[tabs] a tab of '${agent || ''}' was not recorded: Chrome gave no id for it (no answer in ${OWNER_ID_MS / 1000}s, or the tab is gone) — it will not be closed by itself`); return false; }
   // A tab a person handed over stays marked so: it is given back, never closed.
   const was = owners.get(CDP, tid);
   owners.set(CDP, tid, { agent: agent || '', tab: tabName, id: idOf(page), ...(taken || (was && was.taken) ? { taken: true } : {}),
@@ -1773,6 +1803,9 @@ async function closeOld(agent, ids, key) {
 // What to say about closing. Never throws: what came before it was already done.
 async function finishTabs(agent, how) {
   try {
+    // ponytail: 2s, though a popup's record can take up to OWNER_ID_MS on a choking host — such a
+    //    popup outlives this close until the idle sweep. adoptions is not per agent, so waiting longer
+    //    would stall every agent's close on anyone's popup.
     await Promise.race([Promise.allSettled([...adoptions]), new Promise((r) => { setTimeout(r, 2000); })]);
     const n = await tablife.finish(CDP, agent, how === 'kept');
     if (n === null) return { notClosed: 'the tab was left open: another command of yours is running in it' };
@@ -2902,10 +2935,10 @@ const server = http.createServer(async (req, res) => {
       await tablife.begin(agent, tabName);
       try {
         const old = tablife.tabsOf(CDP, agent);
-        const tid = await targetIdOf(page);
         tabs.set(`${agent}::${tabName}`, page);
         wireLogging(page);
         await recordOwner(page, agent, tabName, true);
+        const tid = await targetIdOf(page);        // known by now when the record was made
         await closeOld(agent, old.filter((id) => id !== tid), `${agent}::${tabName}`);
       } finally { tablife.end(agent, tabName); }
       return res.end(JSON.stringify({

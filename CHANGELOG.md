@@ -5,6 +5,22 @@ has the detail.
 
 ---
 
+## 0.43.1 — 2027-01-02
+
+- The engine no longer leaves connections to Chrome open when attaching times out. On a very busy
+  machine an attach that ran into its time limit right after the connection opened left that
+  connection open for good — never used, never closed. One engine had gathered close to 6,000 of
+  them, about five more a minute. The attach no longer has a step there that the time limit can
+  land on.
+- Tabs an agent opens are no longer left open for good on a very busy machine. To close an agent's
+  tabs later, the engine records whose tab each one is, and it needs Chrome's id for the tab to do
+  that. It waited 800ms for that id; on a machine under heavy load Chrome answered later, the record
+  was dropped; the idle sweep skips a tab on no record, and after the engine restarts nothing
+  closes it — hundreds piled up over two days.
+  The record now waits up to 15 seconds (a command on a choking machine is slower, instead of
+  leaving a tab behind), and a tab that still gets no id is said in the engine log instead of being
+  dropped silently.
+
 ## 0.43.0 — 2026-12-31
 
 - A page with a video or a recording on it is now watched and listened to by default. `go` (and any

@@ -22,13 +22,14 @@ function extract(src, head) {
 const DECL = SRC.match(/^let attaching = null;$/m);
 const CODE = `${DECL ? DECL[0] : ''}\n${extract(SRC, 'function connectOverCDPBounded(')}\n${extract(SRC, 'async function connectOnce(')}`;
 
+let made = 0; const dropped = [];
 function load({ connect, timeout }) {
-  const sb = { chromium: { connectOverCDP: connect }, CDP: 'http://x', CONNECT_TIMEOUT: timeout, setTimeout, clearTimeout, Promise, Math };
+  const sb = { chromium: { connectOverCDP: connect }, CDP: 'http://x', CONNECT_TIMEOUT: timeout, newArtifactsDir: () => `/tmp/wb-a${++made}`, dropArtifactsDir: (d) => dropped.push(d), setTimeout, clearTimeout, Promise, Math };
   vm.createContext(sb);
   vm.runInContext(`${CODE}\nthis.bounded = connectOverCDPBounded;`, sb);
   return sb.bounded;
 }
-const fakeBrowser = () => { const b = { closed: 0, close: async () => { b.closed += 1; } }; return b; };
+const fakeBrowser = () => { const b = { closed: 0, on: (ev, f) => { b.gone = f; }, close: async () => { b.closed += 1; if (b.gone) b.gone(); } }; return b; };
 
 test('requests that arrive during one attach share it — no second connection', async () => {
   let calls = 0;
@@ -55,6 +56,23 @@ test('an attempt that lands after the wall-clock stop is closed, not kept by nob
   await assert.rejects(bounded(), /did not return within/);
   await new Promise((r) => setTimeout(r, 100));
   assert.strictEqual(late.closed, 1);
+});
+
+test('each attach gets its own artifacts folder, removed when it ends', async () => {
+  // 2027-01-02: without a folder playwright awaits mkdtemp between "socket open" and its cleanup; a
+  // timeout there left the socket open for good — 5,887 of them on one engine.
+  let opts;
+  const bounded = load({ timeout: 1000, connect: async (url, o) => { opts = o; return fakeBrowser(); } });
+  const b = await bounded();
+  const dir = opts.artifactsDir;
+  assert.match(dir, /^\/tmp\/wb-a\d+$/);
+  assert.ok(!dropped.includes(dir), 'kept while connected');
+  await b.close();
+  assert.ok(dropped.includes(dir), 'removed on disconnect');
+  const failing = load({ timeout: 1000, connect: async (url, o) => { opts = o; throw new Error('Timeout 1ms exceeded'); } });
+  await assert.rejects(failing(), /Timeout/);
+  await new Promise((r) => setImmediate(r));
+  assert.ok(dropped.includes(opts.artifactsDir), 'removed when the attach fails');
 });
 
 // tryRecoverFromFallback / reviveIfHalfDead, real text, with the module state they close over.
